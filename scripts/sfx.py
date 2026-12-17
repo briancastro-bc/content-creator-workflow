@@ -2,10 +2,11 @@
 
     wf.py sfx --list
     wf.py sfx --name whoosh [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3]
-    wf.py sfx --all
-    wf.py sfx --catalog          # index every audio file in sfx/ into sfx/catalog.json
+    wf.py sfx --all [--project P]
+    wf.py sfx --catalog [--project P]   # index the project's sfx chain into sfx/<P>/catalog.json
 
-Output: ``sfx/generated/<name>[_vNN].wav`` — 48 kHz, stereo, 24-bit PCM, peak-normalized to
+Output: ``sfx/<project>/generated/<name>[_vNN].wav`` (``sfx/_shared/generated/`` without
+``--project``) — 48 kHz, stereo, 24-bit PCM, peak-normalized to
 -1 dBFS, never overwriting an existing file. Each recipe is a pure function
 ``(duration, pitch, seed) -> SfxGraph`` so it can be tested without ffmpeg.
 """
@@ -29,7 +30,7 @@ PEAK_TARGET_DB = -1.0
 # volumedetect measures in s16, so the raw render keeps -12 dB headroom (summed partials and
 # mixes can exceed full scale); the normalization pass then sets the peak to -1 dBFS.
 HEADROOM = 0.25
-GENERATED_DIR = wc.SFX_DIR / "generated"
+GENERATED_DIR = wc.SFX_DIR / wc.SHARED / "generated"  # default without --project
 MIN_DURATION, MAX_DURATION = 0.02, 30.0
 MIN_PITCH, MAX_PITCH = 0.25, 4.0
 
@@ -309,6 +310,33 @@ def tags_from_name(file_name: str, folders: list[str]) -> list[str]:
     return out
 
 
+def generated_dir(project: str | None, workspace: wc.Workspace | None = None) -> Path:
+    """Where synthesized effects go: ``sfx/<project>/generated/`` or ``sfx/_shared/generated/``."""
+    ws = workspace or wc.current_workspace()
+    base = ws.project_dir("sfx", project) if project else ws.dir("sfx") / wc.SHARED
+    return base / "generated"
+
+
+def catalog_path(project: str | None, workspace: wc.Workspace | None = None) -> Path:
+    ws = workspace or wc.current_workspace()
+    return (ws.project_dir("sfx", project) if project else ws.dir("sfx") / wc.SHARED) / "catalog.json"
+
+
+def build_chain_catalog(project: str | None, workspace: wc.Workspace | None = None,
+                        probe_fn: Callable[[Path], dict | None] = wc.probe) -> dict:
+    """Catalog of the sfx visible to ``project`` (project → _shared → loose root files)."""
+    ws = workspace or wc.current_workspace()
+    items = []
+    for asset in wc.resolve_assets("sfx", project, sorted(wc.AUDIO_EXTS), ws):
+        folders = [f for f in asset["path"].parent.relative_to(ws.dir("sfx")).parts
+                   if f not in ("generated", wc.SHARED) and wc.slugify(f) != project]
+        info = probe_fn(asset["path"]) or {}
+        items.append({"file": wc.rel(asset["path"], ws.root), "scope": asset["scope"],
+                      "origin": "generated" if asset["path"].parent.name == "generated" else "user",
+                      "duration": info.get("duration"), "tags": tags_from_name(asset["name"], folders)})
+    return {"generated_at": wc.now_iso(), "project": project, "items": items}
+
+
 def build_catalog(sfx_dir: Path, probe_fn: Callable[[Path], dict | None] = wc.probe) -> dict:
     items = []
     for path in wc.list_media(sfx_dir, wc.AUDIO_EXTS, recursive=True):
@@ -334,12 +362,13 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
     mode.add_argument("--list", action="store_true", help="list recipes")
     mode.add_argument("--name", choices=sorted(RECIPES), help="recipe to generate")
     mode.add_argument("--all", action="store_true", help="generate every recipe once")
-    mode.add_argument("--catalog", action="store_true", help="write sfx/catalog.json")
+    mode.add_argument("--catalog", action="store_true", help="write sfx/<project|_shared>/catalog.json")
+    p.add_argument("--project", help="project: generate into sfx/<project>/generated/, catalog its chain")
     p.add_argument("--duration", type=float, help="seconds (default: recipe default)")
     p.add_argument("--pitch", type=float, default=1.0, help="frequency multiplier (0.25-4)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--variants", type=int, default=1, help="number of seeded variants")
-    p.add_argument("--out-dir", type=Path, default=GENERATED_DIR)
+    p.add_argument("--out-dir", type=Path, help="explicit output folder (default: per project)")
     p.set_defaults(func=run)
     return p
 
@@ -349,13 +378,17 @@ def run(args: argparse.Namespace) -> int:
         for r in RECIPES.values():
             print(f"{r.name:<15} {r.default_duration:>5.2f}s  {r.description}  [{', '.join(r.tags)}]")
         return 0
+    ws = wc.current_workspace()
+    project = wc.slugify(args.project) if args.project else None
     if args.catalog:
-        catalog = build_catalog(wc.SFX_DIR)
+        catalog = build_chain_catalog(project, ws)
         if not wc.find_ffprobe() and not wc.find_ffmpeg():
             wc.warn("ffmpeg/ffprobe missing: durations left empty")
-        wc.write_json_atomic(wc.SFX_DIR / "catalog.json", catalog)
-        print(f"Indexed {len(catalog['items'])} file(s) → {wc.rel(wc.SFX_DIR / 'catalog.json')}")
+        target = catalog_path(project, ws)
+        wc.write_json_atomic(target, catalog)
+        print(f"Indexed {len(catalog['items'])} file(s) → {wc.rel(target)}")
         return 0
+    args.out_dir = args.out_dir or generated_dir(project, ws)
     ffmpeg = wc.require_ffmpeg()
     names = sorted(RECIPES) if args.all else [args.name]
     for name in names:

@@ -106,11 +106,14 @@ def test_index_folder_skips_sidecars_and_hidden(tmp_path):
 # ------------------------------------------------------------------------------ fetch
 
 
-def test_destination_requires_rights_for_in(tmp_path):
+def test_destination_requires_rights_and_project_for_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("WF_ROOT", raising=False)
     assert fetch.resolve_destination("references", False) == wc.VIDEO_REFS_DIR
     with pytest.raises(wc.WorkflowError):
         fetch.resolve_destination("in", False)
-    assert fetch.resolve_destination("in", True) == wc.IN_DIR
+    with pytest.raises(wc.WorkflowError):  # multi-project: loose files at in/ root are unassigned
+        fetch.resolve_destination("in", True)
+    assert fetch.resolve_destination("in", True, "app1") == wc.IN_DIR / "app1"
 
 
 def test_ytdlp_options_and_cli_args(tmp_path):

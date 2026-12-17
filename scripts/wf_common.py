@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -163,11 +165,12 @@ def write_json_atomic(path: Path, data: Any) -> None:
         raise
 
 
-def rel(path: Path, root: Path = ROOT) -> str:
-    """Path relative to ``root`` when possible (POSIX separators), else absolute."""
+def rel(path: Path, root: Path | None = None) -> str:
+    """Path relative to ``root`` (default: the current workspace) when possible, else absolute."""
     path = Path(path).resolve()
+    root = Path(root) if root is not None else current_workspace().root
     try:
-        return path.relative_to(Path(root).resolve()).as_posix()
+        return path.relative_to(root.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
 
@@ -238,28 +241,323 @@ def unique_path(path: Path) -> Path:
         n += 1
 
 
+# ------------------------------------------------------------------------ workspace
+
+CATEGORIES = ("in", "out", "jobs", "fonts", "sfx", "video-references", "frame-references")
+ASSET_CATEGORIES = ("fonts", "sfx", "video-references", "frame-references")
+SHARED = "_shared"
+CONFIG_NAME = "workflow.config.json"
+# Folders the tools themselves created before projects existed; never a project.
+LEGACY_NON_PROJECT = {"sfx": {"generated"}}
+
+
+def is_reserved(name: str) -> bool:
+    """Names starting with ``_`` or ``.`` are reserved (``_shared``, ``.contact``…), never projects."""
+    return name.startswith(("_", "."))
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """The workflow folders under one root (injectable: tests and ``--root``/``WF_ROOT``)."""
+
+    root: Path
+
+    def dir(self, category: str) -> Path:
+        if category not in CATEGORIES:
+            raise ValueError(f"unknown category '{category}' ({', '.join(CATEGORIES)})")
+        return self.root / category
+
+    @property
+    def config_path(self) -> Path:
+        return self.root / CONFIG_NAME
+
+    def project_folders(self, category: str, project: str) -> list[Path]:
+        """Existing ``<category>/<raw>/`` folders whose slug is ``project`` (spellings may differ)."""
+        base = self.dir(category)
+        if not base.is_dir():
+            return []
+        return sorted(p for p in base.iterdir() if p.is_dir() and not is_reserved(p.name)
+                      and slugify(p.name) == project)
+
+    def project_dir(self, category: str, project: str) -> Path:
+        """Where ``project`` lives in ``category``: an existing spelling (exact slug first) or the slug."""
+        found = self.project_folders(category, project)
+        exact = [p for p in found if p.name == project]
+        return (exact or found or [self.dir(category) / project])[0]
+
+
+def current_workspace() -> Workspace:
+    """Workspace at ``$WF_ROOT`` when set (``wf.py --root`` sets it), else the repository root."""
+    env = os.environ.get("WF_ROOT")
+    return Workspace(Path(env).expanduser().resolve()) if env else Workspace(ROOT)
+
+
+def _ws(workspace: Workspace | None) -> Workspace:
+    return workspace or current_workspace()
+
+
+def project_from_path(path: str | Path, workspace: Workspace | None = None) -> str | None:
+    """Project slug of a path inside ``<category>/<project>/…``; None for root/reserved/outside paths."""
+    ws = _ws(workspace)
+    p = Path(path).expanduser()
+    p = p if p.is_absolute() else ws.root / p
+    try:
+        parts = p.resolve().relative_to(ws.root.resolve()).parts
+    except ValueError:
+        return None
+    if len(parts) < 3 or parts[0] not in CATEGORIES or is_reserved(parts[1]):
+        return None
+    return slugify(parts[1])
+
+
+def edit_id(name: str, variant: str | None = None) -> str:
+    """Edit id: slug of the edit folder / video stem / title, plus ``-<variant>``."""
+    base = slugify(name)
+    return f"{base}-{slugify(variant)}" if variant else base
+
+
+def find_edit_dir(project: str, edit: str | None, workspace: Workspace | None = None) -> Path | None:
+    """The ``in/<project>/<edit>/`` folder of an edit (by path, folder name or slug)."""
+    if not edit:
+        return None
+    ws = _ws(workspace)
+    as_path = Path(edit).expanduser()
+    if as_path.is_absolute() or len(as_path.parts) > 1:  # a path such as in/app1/promo
+        candidate = as_path if as_path.is_absolute() else ws.root / as_path
+        parts = Path(rel(candidate, ws.root)).parts
+        if candidate.is_dir() and len(parts) == 3 and parts[0] == "in" \
+                and project_from_path(candidate, ws) == project:
+            return candidate
+        return None
+    wanted = slugify(Path(edit).name)
+    for folder in ws.project_folders("in", project):
+        for sub in sorted(folder.iterdir()):
+            if sub.is_dir() and not is_reserved(sub.name) and slugify(sub.name) == wanted:
+                return sub
+    return None
+
+
+def asset_dirs(category: str, project: str | None = None,
+               workspace: Workspace | None = None) -> list[tuple[str, Path]]:
+    """Lookup chain ``[(scope, dir)]``: ``<cat>/<project>/`` → ``<cat>/_shared/`` → ``<cat>/`` root."""
+    if category not in ASSET_CATEGORIES:
+        raise ValueError(f"'{category}' has no asset chain ({', '.join(ASSET_CATEGORIES)})")
+    ws = _ws(workspace)
+    chain = [("project", d) for d in ws.project_folders(category, project)] if project else []
+    if project and not chain:
+        chain = [("project", ws.project_dir(category, project))]
+    return chain + [("shared", ws.dir(category) / SHARED), ("root", ws.dir(category))]
+
+
+def _matches(path: Path, patterns: Iterable[str]) -> bool:
+    name = path.name.lower()
+    return any(name.endswith(p.lower()) if p.startswith(".") else fnmatch(name, p.lower()) for p in patterns)
+
+
+def resolve_assets(category: str, project: str | None, patterns: Iterable[str],
+                   workspace: Workspace | None = None) -> list[dict]:
+    """Assets visible to ``project``: ``[{name, path, scope}]``; project files win on name conflicts.
+
+    ``patterns`` are extensions (``.ttf``) or globs (``*.wav``). Project and ``_shared`` folders are
+    read recursively; the category root only for loose files (its sub-folders are other projects).
+    """
+    patterns = list(patterns)
+    seen: dict[str, dict] = {}
+    for scope, folder in asset_dirs(category, project, workspace):
+        if not folder.is_dir():
+            continue
+        it = folder.iterdir() if scope == "root" else folder.rglob("*")
+        for p in sorted(it):
+            parts = p.relative_to(folder).parts
+            if not p.is_file() or any(x.startswith(".") for x in parts) or not _matches(p, patterns):
+                continue
+            seen.setdefault(p.name, {"name": p.name, "path": p, "scope": scope})
+    return sorted(seen.values(), key=lambda a: a["name"].lower())
+
+
+# -------------------------------------------------------------------- layered config
+
+
+def _unknown_keys(data: dict, reference: dict, prefix: str = "") -> list[str]:
+    out: list[str] = []
+    for key, value in data.items():
+        if key.startswith(("_", "$")):
+            continue
+        dotted = f"{prefix}{key}"
+        if key not in reference:
+            out.append(dotted)
+        elif isinstance(value, dict) and isinstance(reference[key], dict) and key != "watermark":
+            out += _unknown_keys(value, reference[key], dotted + ".")
+    return out
+
+
+def _is_vertical(width: Any, height: Any) -> bool:
+    try:
+        return int(width) * 16 == int(height) * 9
+    except (TypeError, ValueError):
+        return False
+
+
+def guardrail_errors(cfg: dict) -> list[str]:
+    """Rules no override may break: 9:16 canvas, every rung 9:16 and >= 1080x1920 (pure)."""
+    errors: list[str] = []
+    canvas = cfg.get("canvas") or {}
+    if canvas.get("aspect") != "9:16" or not _is_vertical(canvas.get("width"), canvas.get("height")):
+        errors.append(f"canvas must stay 9:16 vertical (got {canvas.get('width')}x{canvas.get('height')}, "
+                      f"aspect {canvas.get('aspect')})")
+    rungs = cfg.get("resolution_ladder")
+    if not isinstance(rungs, list) or not rungs:
+        errors.append("resolution_ladder must be a non-empty list")
+        return errors
+    for r in rungs:
+        if not isinstance(r, dict) or not {"name", "width", "height"} <= set(r):
+            errors.append(f"ladder rung {r!r} needs name, width and height")
+        elif not _is_vertical(r["width"], r["height"]):
+            errors.append(f"ladder rung '{r['name']}' {r['width']}x{r['height']} is not 9:16")
+        elif int(r["width"]) < MIN_WIDTH or int(r["height"]) < MIN_HEIGHT:
+            errors.append(f"ladder rung '{r['name']}' {r['width']}x{r['height']} is below {MIN_WIDTH}x{MIN_HEIGHT}")
+    return errors
+
+
+def config_layers(project: str | None = None, edit: str | None = None,
+                  workspace: Workspace | None = None) -> list[Path]:
+    """Config files that may apply, lowest precedence first: global, project, edit."""
+    ws = _ws(workspace)
+    files = [ws.config_path]
+    if project:
+        files.append(ws.project_dir("in", project) / CONFIG_NAME)
+        edit_dir = find_edit_dir(project, edit, ws)
+        if edit_dir is not None:
+            files.append(edit_dir / CONFIG_NAME)
+    return files
+
+
+def _read_layer(path: Path, where: str) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise WorkflowError(f"{where}: invalid JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise WorkflowError(f"{where}: must be a JSON object")
+    return data
+
+
+def load_effective_config(project: str | None = None, edit: str | None = None,
+                          cli_overrides: dict | None = None,
+                          workspace: Workspace | None = None) -> tuple[dict, list[str], list[str]]:
+    """``(config, sources, warnings)``: defaults < global < project < edit < CLI (deep merge, lists replace).
+
+    Guardrails: ``watermark.allowed`` is always False (an override trying True only warns);
+    a layer that breaks the 9:16 canvas or the ladder raises WorkflowError naming that layer.
+    Unknown keys warn (typos).
+    """
+    ws = _ws(workspace)
+    cfg, sources, warnings = copy.deepcopy(DEFAULT_CONFIG), ["defaults"], []
+    layers = [(rel(f, ws.root), _read_layer(f, rel(f, ws.root)))
+              for f in config_layers(project, edit, ws) if f.is_file()]
+    if cli_overrides:
+        layers.append(("cli", cli_overrides))
+    for where, data in layers:
+        warnings += [f"{where}: unknown key '{k}' (typo?)" for k in _unknown_keys(data, DEFAULT_CONFIG)]
+        if (data.get("watermark") or {}).get("allowed") is True:
+            warnings.append(f"{where}: watermark.allowed=true ignored — watermarks are never allowed")
+        cfg = deep_merge(cfg, data)
+        cfg["watermark"] = {**(cfg.get("watermark") or {}), "allowed": False}
+        errors = guardrail_errors(cfg)
+        if errors:
+            raise WorkflowError(f"{where} breaks a guardrail: " + "; ".join(errors))
+        sources.append(where)
+    return cfg, sources, warnings
+
+
 # ----------------------------------------------------------------------------- jobs
 
 
-def job_dir(name: str, jobs_dir: Path = JOBS_DIR) -> Path:
-    return Path(jobs_dir) / name
+def job_dir(name: str, jobs_dir: Path | None = None) -> Path:
+    return Path(jobs_dir or current_workspace().dir("jobs")) / name
 
 
-def resolve_job(ref: str, jobs_dir: Path = JOBS_DIR) -> Path:
-    """Find a job folder from a path, its folder name, or a unique name suffix (slug)."""
-    jobs_dir = Path(jobs_dir)
+def new_job_dir(project: str, edit: str, today: str, workspace: Workspace | None = None) -> Path:
+    """Free ``jobs/<project>/<YYYYMMDD>-<edit>[-N]/`` path (not created)."""
+    base_dir = _ws(workspace).project_dir("jobs", project)
+    candidate, n = base_dir / f"{today}-{edit}", 2
+    while candidate.exists():
+        candidate = base_dir / f"{today}-{edit}-{n}"
+        n += 1
+    return candidate
+
+
+def deliverable_slug(job: dict) -> str:
+    """File-name stem of the deliverables: the edit id (project jobs) or the legacy slug."""
+    return job.get("edit") or job.get("slug") or job.get("id", "video")
+
+
+def deliverable_dir(job: dict, workspace: Workspace | None = None) -> Path:
+    """``out/<project>/<edit>/`` for project jobs, ``out/<job id>/`` for legacy flat jobs."""
+    ws = _ws(workspace)
+    if job.get("project"):
+        return ws.project_dir("out", job["project"]) / deliverable_slug(job)
+    return ws.dir("out") / job["id"]
+
+
+def list_job_dirs(jobs_dir: Path | None = None) -> list[Path]:
+    """Every job folder: ``jobs/<project>/<job>/`` and legacy ``jobs/<job>/`` (reserved names skipped)."""
+    jobs_dir = Path(jobs_dir or current_workspace().dir("jobs"))
+    found: list[Path] = []
+    if not jobs_dir.is_dir():
+        return found
+    for child in sorted(jobs_dir.iterdir()):
+        if not child.is_dir() or is_reserved(child.name):
+            continue
+        if (child / "job.json").exists():
+            found.append(child)
+            continue
+        found += [g for g in sorted(child.iterdir()) if g.is_dir() and (g / "job.json").exists()]
+    return found
+
+
+def job_ref(job_path: Path, jobs_dir: Path | None = None) -> str:
+    """Short reference of a job: ``<project>/<job>`` or the legacy ``<job>``."""
+    jobs_dir = Path(jobs_dir or current_workspace().dir("jobs")).resolve()
+    path = Path(job_path).resolve()
+    if path.parent == jobs_dir:
+        return path.name
+    if path.parent.parent == jobs_dir:
+        return f"{slugify(path.parent.name)}/{path.name}"
+    return rel(path)
+
+
+def _job_keys(path: Path, jobs_dir: Path) -> set[str]:
+    """Names a job answers to: ``<job>``, ``<project>/<job>`` (raw and slug) and ``<project>/<edit…>``."""
+    if path.parent.resolve() == Path(jobs_dir).resolve():
+        return {path.name}
+    short = path.name.split("-", 1)[-1]  # drop the YYYYMMDD- prefix
+    return {path.name} | {f"{p}/{n}" for p in (path.parent.name, slugify(path.parent.name))
+                          for n in (path.name, short)}
+
+
+def resolve_job(ref: str, jobs_dir: Path | None = None) -> Path:
+    """Find a job from a path, ``project/job``, a legacy name, or a unique suffix across projects."""
+    jobs_dir = Path(jobs_dir or current_workspace().dir("jobs"))
     as_path = Path(ref).expanduser()
     if (as_path / "job.json").exists():
         return as_path.resolve() if not as_path.is_absolute() else as_path
     direct = jobs_dir / ref
     if (direct / "job.json").exists():
         return direct
-    matches = sorted(p for p in jobs_dir.glob(f"*{ref}") if (p / "job.json").exists()) if jobs_dir.is_dir() else []
+    matches = [path for path in list_job_dirs(jobs_dir) if any(k.endswith(ref) for k in _job_keys(path, jobs_dir))]
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
-        raise WorkflowError(f"Job '{ref}' is ambiguous: {', '.join(p.name for p in matches)}")
-    raise WorkflowError(f"Job '{ref}' not found in {jobs_dir} (create it with: wf.py new \"<title>\")")
+        refs = ", ".join(job_ref(p, jobs_dir) for p in matches)
+        raise WorkflowError(f"Job '{ref}' is ambiguous: {refs} (use <project>/<job>)")
+    raise WorkflowError(f"Job '{ref}' not found in {jobs_dir} (list them with: wf.py status)")
+
+
+def job_config(job: dict, workspace: Workspace | None = None,
+               cli_overrides: dict | None = None) -> tuple[dict, list[str], list[str]]:
+    """Effective config of a job, recomputed now: layered for project jobs, global for legacy ones."""
+    return load_effective_config(job.get("project"), job.get("edit_dir"), cli_overrides, workspace)
 
 
 def load_job(path: Path) -> dict:

@@ -10,7 +10,7 @@ Shorts) for any niche — motion graphics, random facts (*datos curiosos*), vlog
 education, product/UGC, podcasts — in an ordered, reproducible way.
 
 ```text
-doctor → new job (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
+doctor → projects (establish the project) → new job(s) (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
 → plan (edit.json) → assets (captions, SFX, motion graphics) → preview + user OK → final render on
 the 4K→2K→1080p ladder → qa → deliver + human review (the user commits)
 ```
@@ -36,9 +36,10 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
 3. **Agents never commit.** Never run `git commit`, `git push`, merge or rebase, and never change the
    git configuration or identity. Leave every change in the working tree, summarize it, and ask for
    human review: **the user reviews and commits**.
-4. **Inputs are read-only.** Never modify, move or delete anything in `in/`, `video-references/`,
-   `frame-references/`, `fonts/` or user files in `sfx/`. Work in `jobs/<job>/`. Outputs in `out/`
-   are versioned (`_vNN_`) and never overwritten.
+4. **Inputs are read-only.** Never modify, move, rename or delete anything in `in/`,
+   `video-references/`, `frame-references/`, `fonts/` or user files in `sfx/` — including the
+   project and edit folders themselves. Work in `jobs/<project>/<job>/`. Outputs in `out/` are
+   versioned (`_vNN_`) and never overwritten.
 5. **Format.** Deliver 9:16 on the resolution ladder 2160x3840 → 1440x2560 → 1080x1920. Never
    deliver below 1080x1920.
 6. **Honest assets and content.** Use only user-provided, licensed or generated assets; never invent
@@ -46,7 +47,42 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
    correct spelling, not content).
 7. **Ask before installing** anything (system packages, pip/npm packages, skills, models).
 
-## 3. Principles for AI agents
+## 3. Projects and edits
+
+The workspace holds many projects side by side. A **project** is a sub-folder name repeated across
+categories: `in/<p>/`, `out/<p>/`, `jobs/<p>/`, `fonts/<p>/`, `sfx/<p>/`, `video-references/<p>/`,
+`frame-references/<p>/`. Names are compared by slug (`App 1` = `app-1`); names starting with `_`
+or `.` are reserved (`_shared/` holds assets for every project). Inside `in/<p>/`, every sub-folder
+with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
+
+- **Establish the project first**, before any other step: run `python3 scripts/wf.py projects`
+  (or `--json`). Resolution order: the project the user named (`--project`) → a path the user
+  gave (`in/app1/...`) → the only project with inputs not yet used by any job → otherwise **ask**.
+- **Ambiguity is a question, never a guess.** When `wf.py new` exits 2 it prints the question
+  (`--json` for the schema of `questions.json`): ask it with the interactive session (rule 2) and
+  rerun with the user's answer (`--project`, `--edit`, `--each` / `--combine`, `--variant`).
+  Loose inputs always need the user's choice: one edit per video (`--each`) or one combined edit
+  (`--combine`). Several pending edit folders → ask which ones.
+- **Never move or rename user folders.** Media loose at the `in/` root, spelling mismatches
+  (`in/App1` vs `fonts/app1`) and orphan folders reported by `wf.py projects` are reported to the
+  user with a question; the user fixes the folders.
+- **Never mix assets across projects.** Fonts, SFX and references come from the lookup chain
+  `<category>/<p>/` → `<category>/_shared/` → loose `<category>/*` (project wins on file-name
+  conflicts). Never use a file from another project's folder; pass `--project` to `fonts`, `sfx`,
+  `refs` and `fetch`. Generated SFX go to `sfx/<p>/generated/`.
+- **Use the effective config.** Configuration is layered: defaults < `workflow.config.json`
+  (global) < `in/<p>/workflow.config.json` < `in/<p>/<edit>/workflow.config.json` < CLI flags.
+  Never edit the global config for a single project or edit: create (or propose to the user) the
+  project or edit override file with only the keys to change. Guardrails cannot be overridden
+  (no watermarks; 9:16 canvas; ladder rungs 9:16 and ≥ 1080x1920). `job.json` →
+  `config_sources` shows which files applied.
+- **Variants.** A second edit of the same input is a variant: `--variant <name>` → edit id
+  `<edit>-<name>`, its own job and `out/<p>/<edit>-<name>/`.
+- **Job references** are `<p>/<job>` (e.g. `app1/20261217-promo`), `<p>/<edit>` or a unique suffix;
+  `wf.py status [--project P]` lists projects → edits → jobs with status, last deliverable, rung and
+  QA. Legacy flat jobs (`jobs/<job>/`, no project) still resolve and use the global config.
+
+## 4. Principles for AI agents
 
 - **Skills first.** For every input and prompt, check whether a skill in `.agents/skills/` (mirrored
   in `.claude/skills/`) applies, and read its `SKILL.md` before acting. Remotion and HyperFrames can
@@ -77,15 +113,15 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
   (safe-zone guides). Exit 0 = pass, 1 = fail, 2 = incomplete (say so).
 - **Reproducibility.** Everything goes through the job: `job.json` history, commands recorded in
   `notes.md`, deterministic seeds for SFX (`--seed`).
-- **Single source of truth.** Sizes, fps, encode settings, loudness and safe zones come from
-  `workflow.config.json`. Do not hardcode them.
+- **Single source of truth.** Sizes, fps, encode settings, loudness and safe zones come from the
+  job's effective config (`workflow.config.json` + project/edit overrides). Do not hardcode them.
 - **Small composable scripts.** New workflow functions go in `scripts/` as one module per function:
   stdlib first, optional deps degrade gracefully with an install hint, pure functions with tests in
   `tests/`, `add_parser(subparsers)` + `run(args) -> int`, registered in `scripts/wf.py`.
-- **Sound everything that moves.** Cuts, zooms, keyword pops and transitions get SFX from `sfx/` or
-  generated with `wf.py sfx`.
-- **Captions are design.** Use the user's fonts from `fonts/` (`wf.py fonts`), keep text inside the
-  safe zones, highlight 1–2 keywords per line.
+- **Sound everything that moves.** Cuts, zooms, keyword pops and transitions get SFX from the
+  project's chain (`sfx/<p>/`, `sfx/_shared/`) or generated with `wf.py sfx --project <p>`.
+- **Captions are design.** Use the project's fonts (`wf.py fonts --project <p>`), keep text inside
+  the safe zones, highlight 1–2 keywords per line.
 - **Language.** Technical artifacts (code, comments, these docs) are in English. Every user-facing
   deliverable — on-screen text, captions, questions to the user, plan documents, explanations —
   follows the user's language: Spanish by default (`workflow.config.json` → `"language": "es"`).
@@ -97,11 +133,14 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
 - **Safety.** No secrets in files or commands. Respect copyright: fetch videos as references for
   analysis only; footage needs the user's confirmed rights.
 
-## 4. Decision table
+## 5. Decision table
 
 | Situation | Action / skill |
 | --- | --- |
-| Raw footage in `in/` + "edit it" | `new` → `ingest` → questions → `content-creator-video-editor` (preset, `edit.json`) → preview → render → qa |
+| Raw footage in `in/<p>/` + "edit it" | `projects` → `new --project <p>` → `ingest` → questions → `content-creator-video-editor` (preset, `edit.json`) → preview → render → qa |
+| Project unclear, media loose at `in/` root, or `new` exits 2 | Section 3: ask the user (interactive session); never guess, never move files |
+| One project needs different settings | Propose/create `in/<p>/workflow.config.json` (or the edit's) with only the changed keys; never edit the global config |
+| Another version of an existing edit | `new --project <p> --edit <edit> --variant <name>` |
 | Script made with `content-creator-script-writer` + recording | Editor skill follows the script's scenes, keywords, SFX and motion-graphics notes |
 | Only an idea, no footage | `content-creator-script-writer`; ask whether to record or go fully animated |
 | No footage / fully animated (motion graphics) | `hyperframes` (+ `hyperframes-registry`) or Remotion; render with `--engine hyperframes` / `remotion` |
@@ -111,44 +150,49 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
 | Existing Remotion project to move to HyperFrames | `remotion-to-hyperframes` |
 | "An episode in the style of …" | `style-sampling` |
 | User demands an SFX that `sfx/` does not have | `wf.py sfx --name <recipe>`; if no recipe fits, add one to `scripts/sfx.py` (with a test) |
-| Video URL given | `wf.py fetch <url>` (reference); as footage only with `--to in --confirm-rights` after the user confirms rights |
+| Video URL given | `wf.py fetch <url> --project <p>` (reference); as footage only with `--to in --confirm-rights` after the user confirms rights |
 | Any open doubt | Rule 2: question session, wait for the answer |
 
-## 5. Command cheat sheet
+## 6. Command cheat sheet
 
 ```bash
 python3 scripts/wf.py doctor [--json]                      # capabilities + highest feasible rung
-python3 scripts/wf.py new "<title>" [--inputs in/a.mp4 ...] [--niche datos-curiosos] \
+python3 scripts/wf.py projects [--json]                    # projects, edits, loose inputs, jobs, warnings
+python3 scripts/wf.py status [--project <p>] [--json]      # projects → edits → jobs, deliverable, rung, QA
+python3 scripts/wf.py new ["<title>"] [--project <p>] [--edit <edit> ...] [--each | --combine] \
+    [--variant <name>] [--inputs in/<p>/a.mp4 ...] [--json] [--niche datos-curiosos] \
     [--preset random-facts] [--platforms reels,tiktok,shorts] [--duration 30-45] \
-    [--engine auto|ffmpeg|remotion|hyperframes] [--music none]
-python3 scripts/wf.py ingest <job>                         # inventory.json + contact sheets
-python3 scripts/wf.py refs [--job <job>]                   # index video-/frame-references
-python3 scripts/wf.py fonts [--css <file>] [--flat jobs/<job>/work/fonts]
-python3 scripts/wf.py questions <job> [--list | --json | --add q.json | --answer id=value]
-python3 scripts/wf.py sfx --list | --name whoosh [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3] | --all | --catalog
-python3 scripts/wf.py fetch <url> [--to references|in] [--job <job>] [--confirm-rights]
-python3 scripts/wf.py render <job> --engine ffmpeg-skill [--preview] [--dry-run]
-python3 scripts/wf.py render <job> --engine remotion --composition <ID> --project-dir <dir>
-python3 scripts/wf.py render <job> --engine hyperframes|custom --project-dir <dir> \
+    [--engine auto|ffmpeg|remotion|hyperframes] [--music none]   # exit 2 = ask the user
+python3 scripts/wf.py ingest <p>/<job>                     # inventory.json + contact sheets
+python3 scripts/wf.py refs [--project <p>] [--job <p>/<job>]   # index video-/frame-references chain
+python3 scripts/wf.py fonts [--project <p>] [--css <file>] [--flat <dir>]
+python3 scripts/wf.py questions <p>/<job> [--list | --json | --add q.json | --answer id=value]
+python3 scripts/wf.py sfx --list | --name whoosh [--project <p>] [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3] | --all | --catalog [--project <p>]
+python3 scripts/wf.py fetch <url> [--project <p>] [--to references|in] [--job <p>/<job>] [--confirm-rights]
+python3 scripts/wf.py render <p>/<job> --engine ffmpeg-skill [--preview] [--dry-run]
+python3 scripts/wf.py render <p>/<job> --engine remotion --composition <ID> --project-dir <dir>
+python3 scripts/wf.py render <p>/<job> --engine hyperframes|custom --project-dir <dir> \
     --cmd "<render command with {width} {height} {fps} {output} {scale}>"
-python3 scripts/wf.py render <job> --engine <engine> [--max-rung 2k] [--min-rung 1080p]
-python3 scripts/wf.py qa out/<job>/<file>.mp4 --job <job> [--expect 4k|2k|1080p]
+python3 scripts/wf.py render <p>/<job> --engine <engine> [--max-rung 2k] [--min-rung 1080p]
+python3 scripts/wf.py qa out/<p>/<edit>/<file>.mp4 --job <p>/<job> [--expect 4k|2k|1080p]
+python3 scripts/wf.py --root <workspace> <command> ...     # another workspace (or WF_ROOT=<dir>)
 python3 scripts/wf.py sync-agents [--check]                # AGENTS.md → CLAUDE.md
 uv run --with pytest pytest -q                             # tests
 ```
 
-## 6. Definition of done
+## 7. Definition of done
 
 - [ ] `wf.py qa` passed (exit 0) on the final deliverable, or every failure/incomplete check is reported.
 - [ ] Watermark guard clean: no watermark, logo, "made with" or tool branding.
 - [ ] Delivered rung reported (4K / 2K / 1080p) with the reason for any step-down.
 - [ ] Preview approved by the user before the final render.
-- [ ] Deliverable path given: `out/<job-slug>/<slug>_vNN_<W>x<H>.mp4`.
+- [ ] Deliverable path given: `out/<project>/<edit>/<edit>_vNN_<W>x<H>.mp4`, and only that
+      project's assets were used.
 - [ ] `captions.srt` and the plan document delivered (in the user's language).
 - [ ] Pending manual steps listed (e.g. effects done by hand in CapCut / DaVinci).
 - [ ] Changes left in the working tree for human review — **no commit**.
 
-## 7. Maintenance
+## 8. Maintenance
 
 - `AGENTS.md` is the source of truth. After editing it run `python3 scripts/sync_agents.py`
   (or `python3 scripts/wf.py sync-agents`) to copy it to `CLAUDE.md`.

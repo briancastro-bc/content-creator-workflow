@@ -225,9 +225,10 @@ def _edit_media_paths(edit: dict) -> list[str]:
     return paths
 
 
-def reference_findings(edit: dict, job: dict, edit_base: Path, root: Path = wc.ROOT) -> tuple[list[str], list[str]]:
-    """(failures, warnings) for edit media taken from the reference folders."""
-    root = Path(root).resolve()
+def reference_findings(edit: dict, job: dict, edit_base: Path,
+                       root: Path | None = None) -> tuple[list[str], list[str]]:
+    """(failures, warnings) for edit media taken from the reference folders (any project sub-folder)."""
+    root = Path(root or wc.current_workspace().root).resolve()
     cleared = {str(x) for x in job.get("cleared_references") or []}
     fails, warns = [], []
     for raw in _edit_media_paths(edit):
@@ -284,9 +285,15 @@ def run(args: argparse.Namespace) -> int:
     video = args.video.resolve()
     if not video.exists():
         raise wc.WorkflowError(f"video not found: {args.video}")
-    config = wc.load_config()
+    ws = wc.current_workspace()
     job_path = wc.resolve_job(args.job) if args.job else None
     job = wc.load_job(job_path) if job_path else {}
+    if job_path:
+        config, sources, warnings = wc.job_config(job, ws)
+    else:  # a deliverable in out/<project>/… is checked against its project's config
+        config, sources, warnings = wc.load_effective_config(wc.project_from_path(video, ws), workspace=ws)
+    for w in warnings:
+        wc.warn(w)
     edit_path = job_path / "edit.json" if job_path else None
     edit = wc.read_json(edit_path, default={}) if edit_path else {}
     preview = video.stem.endswith("_preview")
@@ -296,7 +303,7 @@ def run(args: argparse.Namespace) -> int:
                             (job.get("brief") or {}).get("duration_range"))
     for f in watermark_findings(edit, job):
         checks.append(_check("watermark_guard", "fail", f))
-    fails, warns = reference_findings(edit, job, edit_path.parent if edit_path else video.parent)
+    fails, warns = reference_findings(edit, job, edit_path.parent if edit_path else video.parent, ws.root)
     checks += [_check("reference_footage", "fail", f) for f in fails]
     checks += [_check("reference_footage", "warn", w) for w in warns]
     checks += [_check("metadata", "warn", m) for m in metadata_findings((info or {}).get("tags") or {})]
@@ -308,7 +315,8 @@ def run(args: argparse.Namespace) -> int:
                                   (info or {}).get("duration"), safe_zone=config["safe_zone"]) if info else None
     status = overall(checks)
     report = {"video": wc.rel(video), "checked_at": wc.now_iso(), "status": status, "probe": info,
-              "loudness": loud, "contact_sheet": wc.rel(sheet) if sheet else None, "checks": checks}
+              "loudness": loud, "contact_sheet": wc.rel(sheet) if sheet else None, "checks": checks,
+              "config_sources": sources}
     report_path = report_dir / f"{video.stem}.qa.json"
     wc.write_json_atomic(report_path, report)
     for c in checks:

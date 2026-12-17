@@ -1,10 +1,11 @@
 """Download a video by URL with yt-dlp (reference by default).
 
-    wf.py fetch <url> [--to references|in] [--job <job>] [--confirm-rights]
+    wf.py fetch <url> [--project P] [--to references|in] [--job <job>] [--confirm-rights]
 
-Default destination is ``video-references/`` (inspiration only). ``--to in`` stores it as
-footage and requires ``--confirm-rights``: the user confirms they own or are licensed to use
-it. A ``<file>.source.json`` sidecar records the origin and flags that platform downloads may
+Default destination is ``video-references/<P>/`` (``video-references/`` without a project;
+inspiration only). ``--to in`` stores it as footage in ``in/<P>/`` and requires a project
+(``--project`` or the job's) and ``--confirm-rights``: the user confirms they own or are
+licensed to use it. A ``<file>.source.json`` sidecar records the origin and flags that platform downloads may
 contain a platform watermark. Uses the yt_dlp module, else the ``yt-dlp`` binary; installs
 nothing.
 """
@@ -25,14 +26,19 @@ FORMAT = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
 OUTTMPL = "%(title).80B [%(id)s].%(ext)s"
 
 
-def resolve_destination(to: str, confirm_rights: bool) -> Path:
+def resolve_destination(to: str, confirm_rights: bool, project: str | None = None,
+                        workspace: wc.Workspace | None = None) -> Path:
+    ws = workspace or wc.current_workspace()
     if to == "references":
-        return wc.VIDEO_REFS_DIR
+        return ws.project_dir("video-references", project) if project else ws.dir("video-references")
     if to == "in":
         if not confirm_rights:
             raise wc.WorkflowError("--to in stores the download as footage for the edit: pass "
                                    "--confirm-rights only if the user owns or is licensed to use it")
-        return wc.IN_DIR
+        if not project:
+            raise wc.WorkflowError("--to in needs a project (--project P or --job): files loose at the "
+                                   "in/ root belong to no project")
+        return ws.project_dir("in", project)
     raise wc.WorkflowError(f"unknown destination '{to}' (references|in)")
 
 
@@ -100,6 +106,7 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
                               description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("url")
     p.add_argument("--to", choices=["references", "in"], default="references")
+    p.add_argument("--project", help="project folder: video-references/<P>/ or in/<P>/")
     p.add_argument("--job", help="record the download in this job (and add it to inputs with --to in)")
     p.add_argument("--confirm-rights", action="store_true",
                    help="the user owns / is licensed to use this footage (required with --to in)")
@@ -108,8 +115,9 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
 
 
 def run(args: argparse.Namespace) -> int:
-    dest = resolve_destination(args.to, args.confirm_rights)
     job_path = wc.resolve_job(args.job) if args.job else None
+    project = wc.slugify(args.project) if args.project else (wc.load_job(job_path).get("project") if job_path else None)
+    dest = resolve_destination(args.to, args.confirm_rights, project)
     info = download(args.url, dest)
     path = _downloaded_path(info)
     if not path or not path.exists():

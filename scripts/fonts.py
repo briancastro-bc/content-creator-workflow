@@ -1,8 +1,12 @@
 """User fonts: manifest, @font-face CSS and a flat folder for libass.
 
-    wf.py fonts                    # scan fonts/ → fonts/fonts.json
-    wf.py fonts --css web/fonts.css    # also emit @font-face rules (HyperFrames / Remotion)
-    wf.py fonts --flat jobs/<job>/work/fonts   # copy ttf/otf into one folder (ffmpeg/libass)
+    wf.py fonts --project P              # fonts/P/ + fonts/_shared/ + loose fonts/* → fonts/P/fonts.json
+    wf.py fonts                          # fonts/_shared/ + loose fonts/* → fonts/_shared/fonts.json
+    wf.py fonts --project P --css web/fonts.css    # also emit @font-face rules (HyperFrames / Remotion)
+    wf.py fonts --project P --flat jobs/P/<job>/work/fonts   # copy ttf/otf into one folder (libass)
+    wf.py fonts --fonts-dir DIR          # legacy: index one folder recursively → DIR/fonts.json
+
+Lookup chain: project files win over _shared on the same file name; other projects never mix.
 
 Metadata comes from fontTools when installed, else ``fc-scan``, else the file name.
 """
@@ -131,9 +135,29 @@ def list_fonts(fonts_dir: Path) -> list[Path]:
 
 
 def build_manifest(fonts_dir: Path, readers: list[tuple[str, Reader]] | None = None) -> dict:
+    return {"generated_at": wc.now_iso(), "fonts": manifest_entries(list_fonts(fonts_dir), fonts_dir, readers)}
+
+
+def build_chain_manifest(project: str | None, workspace: wc.Workspace | None = None,
+                         readers: list[tuple[str, Reader]] | None = None) -> dict:
+    """Manifest of the fonts visible to ``project``; ``file`` is relative to ``fonts/``."""
+    ws = workspace or wc.current_workspace()
+    assets = wc.resolve_assets("fonts", project, FONT_EXTS, ws)
+    entries = manifest_entries([a["path"] for a in assets], ws.dir("fonts"), readers)
+    for entry, asset in zip(entries, assets):
+        entry["scope"] = asset["scope"]
+    return {"generated_at": wc.now_iso(), "project": project, "fonts": entries}
+
+
+def manifest_path(project: str | None, workspace: wc.Workspace | None = None) -> Path:
+    ws = workspace or wc.current_workspace()
+    return (ws.project_dir("fonts", project) if project else ws.dir("fonts") / wc.SHARED) / "fonts.json"
+
+
+def manifest_entries(paths: list[Path], base: Path, readers: list[tuple[str, Reader]] | None = None) -> list[dict]:
     readers = DEFAULT_READERS if readers is None else readers
     entries = []
-    for path in list_fonts(fonts_dir):
+    for path in paths:
         meta, source = None, "filename"
         for name, reader in readers:
             meta = reader(path)
@@ -141,9 +165,9 @@ def build_manifest(fonts_dir: Path, readers: list[tuple[str, Reader]] | None = N
                 source = name
                 break
         meta = meta if source != "filename" else font_from_filename(path)
-        entries.append({"file": path.relative_to(fonts_dir).as_posix(), **meta,
+        entries.append({"file": path.relative_to(base).as_posix(), **meta,
                         "format": CSS_FORMATS[path.suffix.lower()], "source": source})
-    return {"generated_at": wc.now_iso(), "fonts": entries}
+    return entries
 
 
 def build_css(entries: list[dict], fonts_dir: Path, css_path: Path) -> str:
@@ -163,11 +187,16 @@ def build_css(entries: list[dict], fonts_dir: Path, css_path: Path) -> str:
 
 
 def flatten(fonts_dir: Path, dest: Path) -> tuple[list[Path], list[str]]:
-    """Copy ttf/otf into ``dest`` (libass needs one flat folder); never overwrite."""
+    """Copy the ttf/otf of ``fonts_dir`` into ``dest`` (libass needs one flat folder); never overwrite."""
+    return flatten_files(list_fonts(fonts_dir), dest)
+
+
+def flatten_files(paths: list[Path], dest: Path) -> tuple[list[Path], list[str]]:
+    """Copy ttf/otf ``paths`` into ``dest``; identical files are skipped, others never overwritten."""
     dest.mkdir(parents=True, exist_ok=True)
     copied: list[Path] = []
     skipped: list[str] = []
-    for path in list_fonts(fonts_dir):
+    for path in paths:
         if path.suffix.lower() not in (".ttf", ".otf"):
             skipped.append(f"{path.name} (libass reads only ttf/otf)")
             continue
@@ -189,25 +218,33 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
                               formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--css", type=Path, help="write @font-face CSS to this file")
     p.add_argument("--flat", type=Path, help="copy ttf/otf into this folder")
-    p.add_argument("--fonts-dir", type=Path, default=wc.FONTS_DIR)
+    p.add_argument("--project", help="index fonts/<project>/ + fonts/_shared/ + loose fonts/*")
+    p.add_argument("--fonts-dir", type=Path, help="legacy: index this single folder instead of the chain")
     p.set_defaults(func=run)
     return p
 
 
 def run(args: argparse.Namespace) -> int:
-    manifest = build_manifest(args.fonts_dir)
-    wc.write_json_atomic(args.fonts_dir / "fonts.json", manifest)
-    print(f"{len(manifest['fonts'])} font(s) → {wc.rel(args.fonts_dir / 'fonts.json')}")
+    ws = wc.current_workspace()
+    project = wc.slugify(args.project) if args.project else None
+    if args.fonts_dir:
+        base, manifest, target = args.fonts_dir, build_manifest(args.fonts_dir), args.fonts_dir / "fonts.json"
+        files = list_fonts(args.fonts_dir)
+    else:
+        base, manifest, target = ws.dir("fonts"), build_chain_manifest(project, ws), manifest_path(project, ws)
+        files = [base / e["file"] for e in manifest["fonts"]]
+    wc.write_json_atomic(target, manifest)
+    print(f"{len(manifest['fonts'])} font(s) → {wc.rel(target)}")
     for e in manifest["fonts"]:
         print(f"  {e['family']} {e['style']} ({e['weight']}) — {e['file']} [{e['source']}]")
     if not manifest["fonts"]:
-        print("  fonts/ is empty: add .ttf/.otf files to use your own fonts.")
+        print("  no fonts: add .ttf/.otf files to fonts/<project>/ or fonts/_shared/.")
     if args.css:
         args.css.parent.mkdir(parents=True, exist_ok=True)
-        args.css.write_text(build_css(manifest["fonts"], args.fonts_dir, args.css), encoding="utf-8")
+        args.css.write_text(build_css(manifest["fonts"], base, args.css), encoding="utf-8")
         print(f"Wrote {wc.rel(args.css)}")
     if args.flat:
-        copied, skipped = flatten(args.fonts_dir, args.flat)
+        copied, skipped = flatten_files(files, args.flat)
         print(f"Copied {len(copied)} font(s) into {wc.rel(args.flat)}")
         for s in skipped:
             print(f"  skipped {s}")

@@ -45,11 +45,12 @@ def input_warnings(info: dict, canvas: dict) -> list[dict]:
 
 
 def build_inventory(job_path: Path, job: dict, config: dict, probe_fn: Any = wc.probe,
-                    contact_fn: Any = wc.make_contact_sheet) -> dict:
+                    contact_fn: Any = wc.make_contact_sheet, root: Path | None = None) -> dict:
     """Probe each input; returns the inventory dict (side effects only via injected fns)."""
+    root = Path(root) if root else wc.current_workspace().root
     items: list[dict] = []
     for rel_path in job.get("inputs") or []:
-        path = (wc.ROOT / rel_path) if not Path(rel_path).is_absolute() else Path(rel_path)
+        path = (root / rel_path) if not Path(rel_path).is_absolute() else Path(rel_path)
         entry: dict = {"path": rel_path, "exists": path.exists()}
         if not path.exists():
             entry["warnings"] = [{"code": "missing", "message": "File not found."}]
@@ -82,11 +83,15 @@ def run(args: argparse.Namespace) -> int:
     job_path = wc.resolve_job(args.job)
     job = wc.load_job(job_path)
     if not job.get("inputs"):
-        raise wc.WorkflowError("job has no inputs: add footage to in/ and recreate the job, "
-                               "or edit job.json 'inputs'")
+        raise wc.WorkflowError("job has no inputs: the user adds footage to in/<project>/ and the job "
+                               "is recreated (wf.py new), or job.json 'inputs' is edited")
     if not wc.find_ffprobe() and not wc.find_ffmpeg():
         wc.warn(f"ffprobe/ffmpeg not available: probe skipped. {wc.FFMPEG_HINT}")
-    inventory = build_inventory(job_path, job, wc.load_config())
+    config, sources, warnings = wc.job_config(job)
+    for w in warnings:
+        wc.warn(w)
+    inventory = build_inventory(job_path, job, config)
+    inventory["config_sources"] = sources
     wc.write_json_atomic(job_path / "inventory.json", inventory)
     for item in inventory["inputs"]:
         dims = f"{item.get('width')}x{item.get('height')}" if item.get("width") else "?"

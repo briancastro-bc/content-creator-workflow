@@ -80,7 +80,7 @@ def estimate_rung(caps: dict, rungs: list[dict], min_free_gb: float) -> dict:
 
 def gather() -> dict:
     """Collect every capability (side effects: subprocess calls)."""
-    cfg = wc.load_config()
+    cfg = wc.load_config(wc.current_workspace().config_path)
     ffmpeg = wc.find_ffmpeg()
     report: dict[str, Any] = {
         "python": platform.python_version(),
@@ -92,7 +92,7 @@ def gather() -> dict:
         "fonttools": importlib.util.find_spec("fontTools") is not None,
         "fc_scan": shutil.which("fc-scan"),
         "cpu_count": os.cpu_count(), "ram_gb": ram_gb(),
-        "disk_free_gb": round(wc.disk_free_gb(wc.ROOT), 1),
+        "disk_free_gb": round(wc.disk_free_gb(wc.current_workspace().root), 1),
         "gpu": None,
         "skills": sorted(p.name for p in wc.SKILLS_DIR.iterdir() if (p / "SKILL.md").exists())
         if wc.SKILLS_DIR.is_dir() else [],

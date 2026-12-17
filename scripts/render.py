@@ -8,8 +8,12 @@
 For each rung (highest first): check free disk, build the engine command, run it with a
 timeout, verify the output exists and has the rung's dimensions; on failure log the reason
 in job.json and step down. The first success is delivery-encoded into
-``out/<job>/<slug>_vNN_<W>x<H>.mp4`` (versioned, never overwritten). ``--preview`` renders
-once at the config preview size into ``out/<job>/<slug>_vNN_preview.mp4``.
+``out/<project>/<edit>/<edit>_vNN_<W>x<H>.mp4`` (versioned, never overwritten; legacy jobs
+without a project keep ``out/<job>/<slug>_vNN_…``). ``--preview`` renders once at the config
+preview size into ``…/<edit>_vNN_preview.mp4``. The config is the job's effective config
+(global < project < edit), recomputed at render time; its sources are recorded in job.json.
+For project jobs the ffmpeg-skill engine gets the project's fonts (edit fonts_dir, then
+fonts/<project>/, fonts/_shared/, loose fonts/*) flattened into ``jobs/<P>/<job>/work/fonts/``.
 
 Engines:
   ffmpeg-skill  content-creator-video-editor ``render.py`` on a per-rung copy of edit.json
@@ -31,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import delivery
+import fonts as fonts_mod
 import wf_common as wc
 
 ENGINES = ["ffmpeg-skill", "remotion", "hyperframes", "custom"]
@@ -87,8 +92,25 @@ def _abs(base: Path, value: str) -> str:
     return str(p if p.is_absolute() else Path(base) / p)
 
 
-def prepare_edit_copy(edit: dict, base: Path, target: dict, output: Path) -> dict:
-    """Pure: copy of edit.json with absolute paths (it moves to renders/) and the rung output."""
+FLAT_FONT_EXTS = (".ttf", ".otf")
+
+
+def font_flatten_plan(edit_fonts_dir: Path | None, chain: list[Path]) -> list[Path]:
+    """Pure-ish: ttf/otf files to flatten for libass, the edit's own fonts first; one per file name."""
+    sources = sorted(p for p in Path(edit_fonts_dir).rglob("*") if p.is_file()) \
+        if edit_fonts_dir and Path(edit_fonts_dir).is_dir() else []
+    seen: dict[str, Path] = {}
+    for path in [*sources, *chain]:
+        if path.suffix.lower() in FLAT_FONT_EXTS:
+            seen.setdefault(path.name, path)
+    return list(seen.values())
+
+
+def prepare_edit_copy(edit: dict, base: Path, target: dict, output: Path, fonts_dir: Path | None = None) -> dict:
+    """Pure: copy of edit.json with absolute paths (it moves to renders/) and the rung output.
+
+    ``fonts_dir`` (the job's flattened project fonts) replaces the edit's own ``fonts_dir``.
+    """
     out = copy.deepcopy(edit)
     for key in ("sources", "words"):
         if isinstance(out.get(key), dict):
@@ -99,7 +121,9 @@ def prepare_edit_copy(edit: dict, base: Path, target: dict, output: Path) -> dic
                 item["file"] = _abs(base, item["file"])
     if isinstance(out.get("music"), dict) and out["music"].get("file"):
         out["music"]["file"] = _abs(base, out["music"]["file"])
-    if out.get("fonts_dir"):
+    if fonts_dir is not None:
+        out["fonts_dir"] = str(fonts_dir)
+    elif out.get("fonts_dir"):
         out["fonts_dir"] = _abs(base, out["fonts_dir"])
     out["output"] = {**(out.get("output") or {}), "path": str(output), "width": target["width"],
                      "height": target["height"], "fps": target["fps"]}
@@ -210,6 +234,22 @@ class _Plan:
         self.cwd = args.project_dir or (job_path / "remotion" if args.engine == "remotion" else None)
         if self.cwd and not Path(self.cwd).is_dir() and not args.dry_run:
             raise wc.WorkflowError(f"engine project dir not found: {self.cwd} (use --project-dir)")
+        self.fonts_dir: Path | None = None
+        self.font_sources: list[Path] = []
+        self._fonts_ready = False
+        if args.engine == "ffmpeg-skill" and job.get("project"):
+            edit_fonts = (self.edit or {}).get("fonts_dir")
+            chain = [a["path"] for a in wc.resolve_assets("fonts", job["project"], FLAT_FONT_EXTS)]
+            self.font_sources = font_flatten_plan(
+                Path(_abs(self.edit_path.parent, edit_fonts)) if edit_fonts else None, chain)
+            self.fonts_dir = job_path / "work" / "fonts"
+
+    def flatten_fonts(self) -> None:
+        if self.fonts_dir is not None and not self._fonts_ready:
+            copied, _ = fonts_mod.flatten_files(self.font_sources, self.fonts_dir)
+            wc.log(f"fonts: {len(self.font_sources)} project/shared font(s) in {wc.rel(self.fonts_dir)} "
+                   f"({len(copied)} copied)")
+            self._fonts_ready = True
 
     def build(self, target: dict, write: bool) -> tuple[list[str], Path]:
         renders = self.job_path / "renders"
@@ -218,7 +258,9 @@ class _Plan:
         if self.args.engine == "ffmpeg-skill":
             edit_copy = wc.unique_path(renders / f"edit.{target['name']}.json")
             if write:
-                wc.write_json_atomic(edit_copy, prepare_edit_copy(self.edit, self.edit_path.parent, target, output))
+                self.flatten_fonts()
+                wc.write_json_atomic(edit_copy, prepare_edit_copy(self.edit, self.edit_path.parent, target, output,
+                                                                  fonts_dir=self.fonts_dir))
         cmd = build_engine_cmd(self.args.engine, target, output, edit_copy=edit_copy,
                                composition=self.args.composition, template=self.args.template,
                                entry=self.args.entry, canvas_width=self.config["canvas"]["width"])
@@ -226,11 +268,12 @@ class _Plan:
 
 
 def _deliver(job_path: Path, job: dict, target: dict, attempt: dict, config: dict, preview: bool) -> Path:
-    out_dir = wc.OUT_DIR / job["id"]
+    out_dir = wc.deliverable_dir(job)
     out_dir.mkdir(parents=True, exist_ok=True)
-    version = wc.next_version(out_dir, job["slug"])
-    name = wc.preview_name(job["slug"], version) if preview else \
-        wc.output_name(job["slug"], version, target["width"], target["height"])
+    slug = wc.deliverable_slug(job)
+    version = wc.next_version(out_dir, slug)
+    name = wc.preview_name(slug, version) if preview else \
+        wc.output_name(slug, version, target["width"], target["height"])
     dst = out_dir / name
     src = Path(attempt["output"])
     if wc.find_ffmpeg():
@@ -242,16 +285,18 @@ def _deliver(job_path: Path, job: dict, target: dict, attempt: dict, config: dic
 
 
 def run(args: argparse.Namespace) -> int:
-    config = wc.load_config()
     job_path = wc.resolve_job(args.job)
     job = wc.load_job(job_path)
+    config, sources, warnings = wc.job_config(job)
+    for w in warnings:
+        wc.warn(w)
     try:
         targets = plan_targets(config, args.max_rung, args.min_rung, args.preview)
     except ValueError as exc:
         raise wc.WorkflowError(str(exc)) from exc
     plan = _Plan(args, job_path, job, config)
     if args.dry_run:
-        return _print_plan(plan, targets, config)
+        return _print_plan(plan, targets, config, sources)
     env = RenderEnv()
 
     def attempt(target: dict) -> dict:
@@ -263,6 +308,7 @@ def run(args: argparse.Namespace) -> int:
         return res
 
     job["status"] = "rendering"
+    job["config_sources"], job["effective_config"] = sources, config
     target, attempts = run_ladder(targets, attempt)
     if target is None:
         job["status"] = "render_failed"
@@ -274,28 +320,35 @@ def run(args: argparse.Namespace) -> int:
     job["status"] = "previewed" if args.preview else "rendered"
     wc.add_history(job, "delivered", rung=target["name"], file=wc.rel(final),
                    verified=attempts[-1]["verified"], seconds=sum(a["seconds"] for a in attempts),
-                   engine=args.engine, cmd=attempts[-1]["cmd"])
+                   engine=args.engine, cmd=attempts[-1]["cmd"], config_sources=sources)
     wc.save_job(job_path, job)
     print(f"Delivered {wc.rel(final)} ({target['width']}x{target['height']}, rung {target['name']})")
-    print(f"Next: python scripts/wf.py qa {wc.rel(final)} --job {job['id']}")
+    print(f"Next: python scripts/wf.py qa {wc.rel(final)} --job {wc.job_ref(job_path)}")
     return 0
 
 
-def _print_plan(plan: _Plan, targets: list[dict], config: dict) -> int:
-    print(f"Dry run — engine {plan.args.engine}, job {plan.job['id']}")
+def _print_plan(plan: _Plan, targets: list[dict], config: dict, sources: list[str]) -> int:
+    print(f"Dry run — engine {plan.args.engine}, job {wc.job_ref(plan.job_path)}")
+    print(f"  config: {' < '.join(sources)}")
     if plan.args.engine == "ffmpeg-skill" and plan.edit is None:
         print(f"  note: {wc.rel(plan.edit_path)} does not exist yet (required for a real render)")
         plan.edit = {}
+    if plan.fonts_dir is not None:
+        print(f"  fonts: {len(plan.font_sources)} font(s) flattened into {wc.rel(plan.fonts_dir)} "
+              f"(edit fonts_dir → fonts/{plan.job['project']}/ → fonts/_shared/ → loose fonts/*)")
+        for src in plan.font_sources:
+            print(f"    {wc.rel(src)}")
     for t in targets:
         cmd, output = plan.build(t, write=False)
         print(f"\n[{t['name']}] {t['width']}x{t['height']} @ {t['fps']} fps"
               f"{' (edit copy: renders/edit.' + t['name'] + '.json)' if plan.args.engine == 'ffmpeg-skill' else ''}")
         print("  " + shlex.join(cmd))
-    out_dir = wc.OUT_DIR / plan.job["id"]
-    version = wc.next_version(out_dir, plan.job["slug"])
+    out_dir = wc.deliverable_dir(plan.job)
+    slug = wc.deliverable_slug(plan.job)
+    version = wc.next_version(out_dir, slug)
     t = targets[0]
-    dst = out_dir / (wc.preview_name(plan.job["slug"], version) if t.get("preview")
-                     else wc.output_name(plan.job["slug"], version, t["width"], t["height"]))
+    dst = out_dir / (wc.preview_name(slug, version) if t.get("preview")
+                     else wc.output_name(slug, version, t["width"], t["height"]))
     print("\nOn the first verified rung, delivery encode (example for the top rung):")
     print("  " + shlex.join(delivery.build_delivery_cmd(wc.find_ffmpeg() or "ffmpeg", "<render>", wc.rel(dst),
                                                         t["width"], t["height"], config, preview=t.get("preview", False))))
