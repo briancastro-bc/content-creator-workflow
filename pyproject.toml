@@ -1,0 +1,9 @@
+[project]
+name = "video-workflow"
+version = "0.1.0"
+description = "Agent-driven editing workflow for vertical short-form video (Reels, TikTok, Shorts)."
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

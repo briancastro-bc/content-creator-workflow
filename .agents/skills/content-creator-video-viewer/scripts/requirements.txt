@@ -1,0 +1,9 @@
+# Core: static ffmpeg binary (skip if ffmpeg is already installed system-wide)
+imageio-ffmpeg>=0.5
+# Download from TikTok / Instagram / YouTube URLs
+yt-dlp>=2024.1.1
+# Word-level transcription (CPU friendly)
+faster-whisper>=1.0
+# Tempo, beats and onsets (sound-design analysis)
+librosa>=0.10
+numpy>=1.24

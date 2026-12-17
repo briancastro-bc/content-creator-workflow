@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-*/
+.pytest_cache/
+
+# Node (Remotion / HyperFrames projects inside jobs/)
+node_modules/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local secrets
+.env
+.env.*
+
+# Heavy media lives in in/, out/, jobs/, sfx/, fonts/ and the reference folders;
+# each of them carries its own .gitignore that keeps the folder but not its content.
+
+# uv lockfile (tooling deps live in requirements.txt)
+uv.lock

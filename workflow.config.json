@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "language": "es",
+  "default_preset": "random-facts",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "aspect": "9:16",
+    "fps": 30
+  },
+  "resolution_ladder": [
+    { "name": "4k", "width": 2160, "height": 3840 },
+    { "name": "2k", "width": 1440, "height": 2560 },
+    { "name": "1080p", "width": 1080, "height": 1920 }
+  ],
+  "delivery": {
+    "container": "mp4",
+    "video_codec": "libx264",
+    "profile": "high",
+    "pix_fmt": "yuv420p",
+    "crf": 16,
+    "preset": "slow",
+    "color": "bt709",
+    "audio_codec": "aac",
+    "audio_bitrate": "320k",
+    "audio_rate": 48000,
+    "faststart": true
+  },
+  "preview": {
+    "width": 540,
+    "height": 960,
+    "crf": 28,
+    "preset": "veryfast"
+  },
+  "loudness": {
+    "integrated_lufs": -14,
+    "true_peak_dbtp": -1,
+    "tolerance_lu": 1.5
+  },
+  "safe_zone": {
+    "reference_width": 1080,
+    "reference_height": 1920,
+    "top": 250,
+    "bottom": 480,
+    "left": 60,
+    "right": 140
+  },
+  "watermark": {
+    "allowed": false
+  },
+  "render": {
+    "timeout_seconds": 7200,
+    "min_free_disk_gb": 5
+  }
+}

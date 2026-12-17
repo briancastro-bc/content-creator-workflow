@@ -1,0 +1,6 @@
+# Core: static ffmpeg binary with libass (skip if ffmpeg is already installed system-wide)
+imageio-ffmpeg>=0.5
+# Word-level transcription for captions and auto-cut (CPU friendly)
+faster-whisper>=1.0
+numpy>=1.24
+# Remotion (motion graphics) is a Node.js package: see references/remotion.md
