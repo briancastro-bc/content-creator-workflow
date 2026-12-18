@@ -38,14 +38,16 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
    human review: **the user reviews and commits**.
 4. **Inputs are read-only.** Never modify, move, rename or delete anything in `in/`,
    `video-references/`, `frame-references/`, `fonts/` or user files in `sfx/` — including the
-   project and edit folders themselves. Work in `jobs/<project>/<job>/`. Outputs in `out/` are
-   versioned (`_vNN_`) and never overwritten.
+   project and edit folders themselves. Work only in **your own** `jobs/<project>/<job>/`. Outputs in
+   `out/` are versioned (`_vNN_`) and never overwritten.
 5. **Format.** Deliver 9:16 on the resolution ladder 2160x3840 → 1440x2560 → 1080x1920. Never
    deliver below 1080x1920.
 6. **Honest assets and content.** Use only user-provided, licensed or generated assets; never invent
    resources, sources or facts. Never change the meaning of what the speaker said (caption fixes
    correct spelling, not content).
 7. **Ask before installing** anything (system packages, pip/npm packages, skills, models).
+8. **Other agents are working here.** One agent = one job. Never touch another agent's job or the
+   files it may be using (Section 4). Exit code 3 means "not yours, closed or busy": stop and ask the user.
 
 ## 3. Projects and edits
 
@@ -78,11 +80,47 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
   `config_sources` shows which files applied.
 - **Variants.** A second edit of the same input is a variant: `--variant <name>` → edit id
   `<edit>-<name>`, its own job and `out/<p>/<edit>-<name>/`.
-- **Job references** are `<p>/<job>` (e.g. `app1/20261217-promo`), `<p>/<edit>` or a unique suffix;
-  `wf.py status [--project P]` lists projects → edits → jobs with status, last deliverable, rung and
-  QA. Legacy flat jobs (`jobs/<job>/`, no project) still resolve and use the global config.
+- **Same edit twice.** If the edit already has an active job, `new` exits 2 with a question: variant,
+  continue that job, or one more job (`--again`). The user decides.
+- **Job references.** Jobs are `<YYYYMMDD>-<edit>-<uid>`. Use the uid (`k7m2xq` or `app1/k7m2xq`) that
+  `new` printed: it always names one job. `<p>/<job>`, `<p>/<edit>` and whole-word suffixes also work,
+  but can be ambiguous. `wf.py status [--project P]` lists projects → edits → jobs with owner,
+  running operation, status, last deliverable, rung and QA. Legacy flat jobs (`jobs/<job>/`, no project) still resolve and use the global config.
 
-## 4. Principles for AI agents
+## 4. Parallel agents
+
+Several agents, also of the same provider, work in this one working tree at the same time.
+
+- **Identity.** Every agent has an id: `--agent <id>` (or `WF_AGENT_ID`), else the session of the
+  provider (Claude Code, Codex). Check it with `wf.py whoami`.
+  - **Sub-agents share the session of their parent**: the orchestrator MUST give each one its own id,
+    and each one passes `--agent <id>` in every command.
+  - If the provider exposes no session id, `new` creates an id and prints it: pass it with `--agent`
+    in every following command.
+- **Ownership.** The job belongs to the agent that created it (`job.json` → `agent`). Keep the uid
+  printed by `new` and use it in every command (after losing context: `wf.py whoami`).
+- **Exit code 3** = the job belongs to another agent, is closed, or another operation is running on it.
+  Busy with your own operation: wait for it (the engine of a killed render may still be running).
+  Somebody else's: stop and ask the user. Run `claim <job> --take-over` only after the user confirms
+  it, never on your own.
+- **Write only inside your own job folder**, with explicit paths: plans, `edit.json`, temporary
+  files, motion-graphics projects and every output of the skill scripts. Their defaults (`work/`,
+  `edit.json`) are relative to the current directory, so two agents at the repository root would
+  overwrite each other.
+- **Change `job.json` and `answers.json` through `wf.py`.** Edit by hand only what has no command
+  (e.g. `approved_overlays`), only in your own job and never while one of its commands is running.
+- **Shared files are off limits during an edit job**: `scripts/`, the global config, `AGENTS.md`,
+  `_shared/` assets. Need a change there? Ask the user.
+- **Never run `git stash`, `checkout`, `switch`, `reset`, `restore` or `clean`**: the working tree
+  holds the uncommitted work of every agent.
+- **Render queue.** At most `parallel.max_renders` (global config, 2 by default) renders run at once;
+  yours may print `queued` and wait. Let it wait; do not kill it or start it again. It reads `edit.json`
+  when its turn comes.
+- **Handoff and closing.** When you leave a job for another agent: `wf.py release <job>`; the next one
+  claims it. When the user accepts the final render: `wf.py release <job> --done` closes the job.
+  A closed job is refused (exit 3): `claim <job>` reopens it, only if the user asks for more changes.
+
+## 5. Principles for AI agents
 
 - **Skills first.** For every input and prompt, check whether a skill in `.agents/skills/` (mirrored
   in `.claude/skills/`) applies, and read its `SKILL.md` before acting. Remotion and HyperFrames can
@@ -103,7 +141,7 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
   | Rebuild a video as an editable project | `reverse-any-video` |
   | New episode in a proven style | `style-sampling` |
 
-- **Plan before render.** Write `jobs/<job>/edit.json` and the plan document first; reference
+- **Plan before render.** Write `jobs/<p>/<job>/edit.json` and the plan document first; reference
   timings to words (`"w12"`), not seconds, so they survive re-cuts.
 - **Preview before final.** Render `--preview`, show it, and get the user's OK on rhythm and look
   before the final render or long motion-graphics work.
@@ -133,7 +171,7 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
 - **Safety.** No secrets in files or commands. Respect copyright: fetch videos as references for
   analysis only; footage needs the user's confirmed rights.
 
-## 5. Decision table
+## 6. Decision table
 
 | Situation | Action / skill |
 | --- | --- |
@@ -141,6 +179,9 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
 | Project unclear, media loose at `in/` root, or `new` exits 2 | Section 3: ask the user (interactive session); never guess, never move files |
 | One project needs different settings | Propose/create `in/<p>/workflow.config.json` (or the edit's) with only the changed keys; never edit the global config |
 | Another version of an existing edit | `new --project <p> --edit <edit> --variant <name>` |
+| `new` says the edit already has an active job | Ask the user: `--variant <name>`, continue that job, or `--again` |
+| A command exits 3 | Section 4: not your job, closed or busy; wait for your own operation, otherwise ask the user |
+| You split work between sub-agents | One job per sub-agent, each with its own `--agent <id>` |
 | Script made with `content-creator-script-writer` + recording | Editor skill follows the script's scenes, keywords, SFX and motion-graphics notes |
 | Only an idea, no footage | `content-creator-script-writer`; ask whether to record or go fully animated |
 | No footage / fully animated (motion graphics) | `hyperframes` (+ `hyperframes-registry`) or Remotion; render with `--engine hyperframes` / `remotion` |
@@ -153,14 +194,18 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
 | Video URL given | `wf.py fetch <url> --project <p>` (reference); as footage only with `--to in --confirm-rights` after the user confirms rights |
 | Any open doubt | Rule 2: question session, wait for the answer |
 
-## 6. Command cheat sheet
+## 7. Command cheat sheet
 
 ```bash
 python3 scripts/wf.py doctor [--json]                      # capabilities + highest feasible rung
 python3 scripts/wf.py projects [--json]                    # projects, edits, loose inputs, jobs, warnings
-python3 scripts/wf.py status [--project <p>] [--json]      # projects → edits → jobs, deliverable, rung, QA
+python3 scripts/wf.py status [--project <p>] [--json]      # projects → edits → jobs, owner, running, deliverable, QA
+python3 scripts/wf.py whoami [--json]                      # your agent id and your jobs
+python3 scripts/wf.py claim <p>/<job> [--take-over]        # own a job without owner, reopen a closed one (--take-over: the user confirmed)
+python3 scripts/wf.py release <p>/<job> [--done]           # hand a job off; --done = user accepted it, close it
+python3 scripts/wf.py --agent <id> <command> ...           # explicit identity (sub-agents: always)
 python3 scripts/wf.py new ["<title>"] [--project <p>] [--edit <edit> ...] [--each | --combine] \
-    [--variant <name>] [--inputs in/<p>/a.mp4 ...] [--json] [--niche datos-curiosos] \
+    [--variant <name>] [--again] [--inputs in/<p>/a.mp4 ...] [--json] [--niche datos-curiosos] \
     [--preset random-facts] [--platforms reels,tiktok,shorts] [--duration 30-45] \
     [--engine auto|ffmpeg|remotion|hyperframes] [--music none]   # exit 2 = ask the user
 python3 scripts/wf.py ingest <p>/<job>                     # inventory.json + contact sheets
@@ -180,7 +225,7 @@ python3 scripts/wf.py sync-agents [--check]                # AGENTS.md → CLAUD
 uv run --with pytest pytest -q                             # tests
 ```
 
-## 7. Definition of done
+## 8. Definition of done
 
 - [ ] `wf.py qa` passed (exit 0) on the final deliverable, or every failure/incomplete check is reported.
 - [ ] Watermark guard clean: no watermark, logo, "made with" or tool branding.
@@ -190,9 +235,11 @@ uv run --with pytest pytest -q                             # tests
       project's assets were used.
 - [ ] `captions.srt` and the plan document delivered (in the user's language).
 - [ ] Pending manual steps listed (e.g. effects done by hand in CapCut / DaVinci).
+- [ ] Only your own job was changed; `wf.py release <job>` run if another agent continues it, or
+      `wf.py release <job> --done` once the user accepted the deliverable.
 - [ ] Changes left in the working tree for human review — **no commit**.
 
-## 8. Maintenance
+## 9. Maintenance
 
 - `AGENTS.md` is the source of truth. After editing it run `python3 scripts/sync_agents.py`
   (or `python3 scripts/wf.py sync-agents`) to copy it to `CLAUDE.md`.

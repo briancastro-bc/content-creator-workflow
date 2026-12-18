@@ -18,6 +18,10 @@ Thumbs.db
 .env
 .env.*
 
+# Locks of the agents working in parallel (scripts/locks.py) and the CodeGraph index
+.wf/
+.codegraph/
+
 # Heavy media lives in in/, out/, jobs/, sfx/, fonts/ and the reference folders;
 # each of them carries its own .gitignore that keeps the folder but not its content.
 

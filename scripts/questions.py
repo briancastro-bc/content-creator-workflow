@@ -7,6 +7,10 @@
 
 ``jobs/<job>/answers.json`` maps ``id -> {"answer", "answered_at"}``.
 
+The user answers from any terminal, whatever agent owns the job; ``--add`` and ``--answer`` are refused
+(exit 3) when another agent runs them or the job is closed. Every write re-reads the files under the
+job lock, so simultaneous answers are never lost.
+
 Usage:
     wf.py questions <job>                 # ask pending questions in the terminal
     wf.py questions <job> --list          # print pending questions
@@ -23,6 +27,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import agents
+import locks
 import wf_common as wc
 
 HEADER_MAX = 12
@@ -157,27 +163,38 @@ def load(job: Path) -> tuple[list[dict], dict]:
     return questions, answers
 
 
-def _store_answer(job: Path, answers: dict, question: dict, answer: Any) -> None:
-    answers[question["id"]] = {"answer": answer, "answered_at": wc.now_iso()}
-    wc.write_json_atomic(job / "answers.json", answers)
-    data = wc.load_job(job)
-    if data:
-        if question["id"] in BRIEF_FIELDS:
-            data.setdefault("brief", {})[question["id"]] = answer
-        if question["id"] == "duration":
-            from new_job import parse_duration  # local import: new_job is a sibling CLI module
+def _store_answers(job: Path, new: list[tuple[dict, Any]]) -> dict:
+    """Add ``(question, answer)`` pairs to the current answers.json and job.json; returns all answers."""
+    with locks.job_state(job):
+        data = wc.load_job(job)
+        _, answers = load(job)
+        for question, answer in new:
+            answers[question["id"]] = {"answer": answer, "answered_at": wc.now_iso()}
+            if data:
+                _apply_to_job(data, question["id"], answer)
+        wc.write_json_atomic(job / "answers.json", answers)
+        if data:
+            wc.save_job(job, data)
+    return answers
 
-            try:
-                data["brief"]["duration_range"] = parse_duration(str(answer))
-            except ValueError:
-                data["brief"]["duration_range"] = None  # free text: the agent interprets it
-        wc.add_history(data, "answered", question=question["id"])
-        wc.save_job(job, data)
+
+def _apply_to_job(data: dict, qid: str, answer: Any) -> None:
+    """Mirror a brief answer into job.json and log it."""
+    if qid in BRIEF_FIELDS:
+        data.setdefault("brief", {})[qid] = answer
+    if qid == "duration":
+        from new_job import parse_duration  # local import: new_job is a sibling CLI module
+
+        try:
+            data["brief"]["duration_range"] = parse_duration(str(answer))
+        except ValueError:
+            data["brief"]["duration_range"] = None  # free text: the agent interprets it
+    wc.add_history(data, "answered", question=qid)
 
 
 def record_answers(job: Path, pairs: list[str]) -> dict:
     """Record ``id=value`` answers (relayed from the user); validates every one first."""
-    questions, answers = load(job)
+    questions, _ = load(job)
     by_id = {q["id"]: q for q in questions}
     parsed: list[tuple[dict, Any]] = []
     for pair in pairs:
@@ -186,19 +203,18 @@ def record_answers(job: Path, pairs: list[str]) -> dict:
             raise ValueError(f"unknown question in '{pair}' (use id=value)")
         question = by_id[qid.strip()]
         parsed.append((question, validate_answer(question, value)))
-    for question, answer in parsed:
-        _store_answer(job, answers, question, answer)
-    return answers
+    return _store_answers(job, parsed)
 
 
 def add_questions(job: Path, new: Any) -> int:
     """Append validated questions; ids must not clash with existing ones."""
     new = [new] if isinstance(new, dict) else new
-    questions, _ = load(job)
-    errors = validate_questions(questions + list(new or []))
-    if errors:
-        raise ValueError("; ".join(errors))
-    wc.write_json_atomic(job / "questions.json", questions + list(new))
+    with locks.job_state(job):
+        questions, _ = load(job)
+        errors = validate_questions(questions + list(new or []))
+        if errors:
+            raise ValueError("; ".join(errors))
+        wc.write_json_atomic(job / "questions.json", questions + list(new))
     return len(new)
 
 
@@ -214,7 +230,7 @@ def ask_interactively(job: Path, ask: Callable[[str], str] = input) -> int:
                 print("   skipped")
                 break
             try:
-                _store_answer(job, answers, q, validate_answer(q, raw))
+                _store_answers(job, [(q, validate_answer(q, raw))])
                 break
             except ValueError as exc:
                 print(f"   invalid: {exc}")
@@ -240,6 +256,9 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     job = wc.resolve_job(args.job)
+    ref = wc.job_ref(job)
+    if args.add or args.answer:
+        agents.check_answers(job)
     if args.add:
         text = sys.stdin.read() if args.add == "-" else Path(args.add).read_text(encoding="utf-8")
         try:
@@ -247,7 +266,7 @@ def run(args: argparse.Namespace) -> int:
         except (ValueError, json.JSONDecodeError) as exc:
             wc.eprint(f"error: invalid questions: {exc}")
             return 1
-        print(f"Added {n} question(s) to {wc.rel(job / 'questions.json')}")
+        print(f"Added {n} question(s) to {ref}")
         return 0
     if args.answer:
         try:
@@ -255,7 +274,7 @@ def run(args: argparse.Namespace) -> int:
         except ValueError as exc:
             wc.eprint(f"error: {exc}")
             return 1
-        print(f"Recorded {len(args.answer)} answer(s).")
+        print(f"Recorded {len(args.answer)} answer(s) in {ref}.")
         return 0
     questions, answers = load(job)
     todo = pending(questions, answers)
@@ -272,9 +291,10 @@ def run(args: argparse.Namespace) -> int:
                       "terminal or relay them and record with --answer id=value.")
             return 2
         return 0
+    print(f"Questions of {ref}")
     ask_interactively(job)
     left = [q for q in pending(*load(job)) if q.get("required")]
-    print(f"\nDone. {len(left)} required question(s) still pending.")
+    print(f"\nAnswers recorded in {ref}. {len(left)} required question(s) still pending.")
     return 2 if left else 0
 
 

@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+import agents
+import locks
 import wf_common as wc
 
 SR = 48000
@@ -299,10 +301,10 @@ def output_path(out_dir: Path, name: str) -> Path:
 
 def generate(name: str, duration: float | None, pitch: float, seed: int, out_dir: Path,
              ffmpeg: str, runner: Callable[..., Any] = wc.run) -> Path:
-    """Synthesize, peak-normalize and write one effect; returns the new file."""
+    """Synthesize, peak-normalize and publish one effect; returns the new file."""
     graph = build_graph(name, duration, pitch, seed)
     out_dir.mkdir(parents=True, exist_ok=True)
-    dst = output_path(out_dir, name)
+    partial = wc.temp_sibling(out_dir / f"{name}.wav")
     with tempfile.TemporaryDirectory(prefix="sfx-") as tmp:
         raw = Path(tmp) / "raw.wav"
         proc = runner(synth_cmd(ffmpeg, graph, raw))
@@ -310,10 +312,14 @@ def generate(name: str, duration: float | None, pitch: float, seed: int, out_dir
             raise wc.WorkflowError(f"ffmpeg failed for '{name}': {proc.stderr.strip()[-400:]}")
         peak = parse_max_volume(runner(volumedetect_cmd(ffmpeg, raw)).stderr)
         gain = normalization_gain(peak) if peak is not None else 0.0
-        proc = runner(normalize_cmd(ffmpeg, raw, dst, gain))
-        if proc.returncode != 0:
-            raise wc.WorkflowError(f"normalization failed for '{name}': {proc.stderr.strip()[-400:]}")
-    return dst
+        try:
+            proc = runner(normalize_cmd(ffmpeg, raw, partial, gain))
+            if proc.returncode != 0:
+                raise wc.WorkflowError(f"normalization failed for '{name}': {proc.stderr.strip()[-400:]}")
+            with locks.assets(out_dir):
+                return wc.publish_new(partial, output_path(out_dir, name))
+        finally:
+            partial.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------------ catalog
@@ -401,13 +407,16 @@ def run(args: argparse.Namespace) -> int:
     ws = wc.current_workspace()
     project = wc.slugify(args.project) if args.project else None
     if args.catalog:
-        catalog = build_chain_catalog(project, ws)
         if not wc.find_ffprobe() and not wc.find_ffmpeg():
             wc.warn("ffmpeg/ffprobe missing: durations left empty")
         target = catalog_path(project, ws)
-        wc.write_json_atomic(target, catalog)
+        with locks.assets(target):  # scan + write: a slower, older scan never replaces a newer one
+            catalog = build_chain_catalog(project, ws)
+            wc.write_json_atomic(target, catalog)
         print(f"Indexed {len(catalog['items'])} file(s) → {wc.rel(target)}")
         return 0
+    if args.out_dir:
+        agents.authorize_output(args.out_dir)
     args.out_dir = args.out_dir or generated_dir(project, ws)
     ffmpeg = wc.require_ffmpeg()
     names = sorted(RECIPES) if args.all else [args.name]

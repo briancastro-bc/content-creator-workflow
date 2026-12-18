@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import agents
+import locks
 import wf_common as wc
 
 REF_EXTS = wc.VIDEO_EXTS | wc.IMAGE_EXTS
@@ -81,7 +83,7 @@ def index_paths(paths: list[Path], folder: Path, probe_fn: Callable[[Path], dict
         info = probe_fn(path)
         sheet = None
         if contact_fn and info and path.suffix.lower() in wc.VIDEO_EXTS:
-            target = (contact_dir or folder / ".contact") / f"{path.stem}.jpg"
+            target = (contact_dir or folder / ".contact") / f"{path.name}.jpg"  # a.mp4 ≠ a.mov
             made = target if target.exists() else contact_fn(path, target, info.get("duration"))
             sheet = wc.rel(made) if made else None
         items.append(build_ref_entry(path, folder, info, sheet))
@@ -107,23 +109,25 @@ def run(args: argparse.Namespace) -> int:
     project = wc.slugify(args.project) if args.project else None
     if args.job:
         job_path = wc.resolve_job(args.job)
-        job = wc.load_job(job_path)
-        project = project or job.get("project")
-        data = {"generated_at": wc.now_iso(), "project": project, "usable_as_footage_default": False}
-        for key, category in CATEGORIES.items():
-            data[key] = index_chain(category, project, ws, contact_dir=job_path / "work" / "contact" / "refs")
-        wc.write_json_atomic(job_path / "references.json", data)
-        wc.add_history(job, "references_indexed",
-                       videos=len(data["video_references"]), frames=len(data["frame_references"]))
-        wc.save_job(job_path, job)
-        print(f"Wrote {wc.rel(job_path / 'references.json')} "
-              f"({len(data['video_references'])} video, {len(data['frame_references'])} frame refs)")
-        return 0
+        with agents.operation(job_path, "refs") as job:
+            return _index_for_job(job_path, project or job.get("project"), ws)
     for category in CATEGORIES.values():
-        items = index_chain(category, project, ws)
         target = index_path(category, project, ws)
-        wc.write_json_atomic(target, {"generated_at": wc.now_iso(), "project": project, "items": items})
+        with locks.assets(target):  # scan + write: a slower, older scan never replaces a newer one
+            items = index_chain(category, project, ws)
+            wc.write_json_atomic(target, {"generated_at": wc.now_iso(), "project": project, "items": items})
         print(f"{len(items)} reference(s) → {wc.rel(target)}")
+    return 0
+
+
+def _index_for_job(job_path: Path, project: str | None, ws: wc.Workspace) -> int:
+    data = {"generated_at": wc.now_iso(), "project": project, "usable_as_footage_default": False}
+    for key, category in CATEGORIES.items():
+        data[key] = index_chain(category, project, ws, contact_dir=job_path / "work" / "contact" / "refs")
+    wc.write_json_atomic(job_path / "references.json", data)
+    videos, frames = len(data["video_references"]), len(data["frame_references"])
+    agents.update_job(job_path, lambda job: wc.add_history(job, "references_indexed", videos=videos, frames=frames))
+    print(f"Wrote {wc.rel(job_path / 'references.json')} ({videos} video, {frames} frame refs)")
     return 0
 
 

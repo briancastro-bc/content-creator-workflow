@@ -1,8 +1,10 @@
-"""Workspace status: projects → edits → jobs with status, last deliverable, rung and QA result.
+"""Workspace status: projects → edits → jobs with owner, status, last deliverable, rung and QA result.
 
     wf.py status [--project P] [--json]
 
-Read-only: everything comes from ``jobs/**/job.json`` (history events ``delivered`` and ``qa``).
+Read-only: everything comes from ``jobs/**/job.json`` (history events ``delivered`` and ``qa``)
+and the operation locks (``running``: the command an agent is executing on the job right now;
+``running.queued``: it is a render that waits for a free slot).
 """
 
 from __future__ import annotations
@@ -16,12 +18,13 @@ import projects as pj
 import wf_common as wc
 
 
-def job_status(job: dict, ref: str) -> dict:
-    """Pure: the status line of one job from its job.json."""
+def job_status(job: dict, ref: str, running: dict | None = None) -> dict:
+    """Pure: the status line of one job from its job.json and its running operation."""
     history = job.get("history") or []
     delivered = next((h for h in reversed(history) if h.get("event") == "delivered"), {})
     qa = next((h for h in reversed(history) if h.get("event") == "qa"), {})
-    return {"ref": ref, "edit": job.get("edit"), "status": job.get("status"),
+    return {"ref": ref, "uid": job.get("uid"), "agent": wc.job_owner(job), "running": running,
+            "edit": job.get("edit"), "status": job.get("status"),
             "deliverable": delivered.get("file"), "rung": delivered.get("rung"), "qa": qa.get("status")}
 
 
@@ -33,13 +36,13 @@ def build_status(discovery: dict, ws: wc.Workspace, project: str | None = None) 
     out: dict[str, Any] = {"projects": {}}
     for name in names:
         p = discovery["projects"][name]
-        jobs = [job_status(wc.load_job(ws.root / j["path"]), j["ref"]) for j in p["jobs"]]
+        jobs = [job_status(wc.peek_job(ws.root / j["path"]), j["ref"], j["running"]) for j in p["jobs"]]
         out["projects"][name] = {
             "edits": [{"id": e["id"], "folder": e["folder"], "inputs": len(e["inputs"])} for e in p["edits"]],
             "loose_inputs": len(p["loose_inputs"]), "pending_inputs": len(p["pending_inputs"]),
             "config": p["config"], "jobs": jobs}
     if not project:
-        out["legacy_jobs"] = [job_status(wc.load_job(ws.root / j["path"]), j["ref"])
+        out["legacy_jobs"] = [job_status(wc.peek_job(ws.root / j["path"]), j["ref"], j["running"])
                               for j in discovery["legacy_jobs"]]
         out["unassigned_inputs"] = discovery["unassigned_inputs"]
     out["warnings"] = [w for w in discovery["warnings"] if not project or w.get("project") in (None, names[0])]
@@ -50,7 +53,7 @@ def _job_line(j: dict) -> str:
     extra = ""
     if j["deliverable"]:
         extra = f" → {j['deliverable']} ({j['rung']})" + (f", QA {j['qa']}" if j["qa"] else "")
-    return f"    {j['ref']}: {j['status']}{extra}"
+    return f"    {j['ref']}: {j['status']}{pj.job_label(j)}{extra}"
 
 
 def format_status(data: dict) -> str:

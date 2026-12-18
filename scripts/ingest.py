@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import agents
 import wf_common as wc
 
 
@@ -81,7 +82,11 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     job_path = wc.resolve_job(args.job)
-    job = wc.load_job(job_path)
+    with agents.operation(job_path, "ingest") as job:
+        return _ingest(job_path, job)
+
+
+def _ingest(job_path: Path, job: dict) -> int:
     if not job.get("inputs"):
         raise wc.WorkflowError("job has no inputs: the user adds footage to in/<project>/ and the job "
                                "is recreated (wf.py new), or job.json 'inputs' is edited")
@@ -98,10 +103,13 @@ def run(args: argparse.Namespace) -> int:
         print(f"{item['path']}: {dims} {item.get('fps') or '?'} fps, {item.get('duration') or '?'} s")
         for w in item.get("warnings", []):
             print(f"   ! {w['code']}: {w['message']}")
-    job["status"] = "ingested"
-    wc.add_history(job, "ingested", inputs=len(inventory["inputs"]),
-                   probed=sum(1 for i in inventory["inputs"] if i.get("probed")))
-    wc.save_job(job_path, job)
+
+    def ingested(current: dict) -> None:
+        current["status"] = "ingested"
+        wc.add_history(current, "ingested", inputs=len(inventory["inputs"]),
+                       probed=sum(1 for i in inventory["inputs"] if i.get("probed")))
+
+    agents.update_job(job_path, ingested)
     print(f"Wrote {wc.rel(job_path / 'inventory.json')}")
     return 0
 

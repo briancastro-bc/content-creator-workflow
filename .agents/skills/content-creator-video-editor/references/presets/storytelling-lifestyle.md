@@ -2,7 +2,7 @@
 
 **For**: storytimes, personal experiences, day-in-the-life, travel, motivation, POV, behind the scenes, emotional or reflective content.
 **Feel**: human, cinematic, intimate. The viewer stays for the story and the person; the edit builds emotion and suspense, it doesn't shout.
-**Caption preset key**: `storytelling-lifestyle` (chunk mode, up to 4 words, Montserrat Bold, warm highlight, rise animation).
+**Caption preset key**: `storytelling-lifestyle` (chunk mode, up to 4 words, rise animation, keywords at 1.3×).
 
 ## Structure (30–90 s)
 
@@ -21,14 +21,14 @@
 
 ## Captions and keywords
 
-- Chunk mode (3–4 words), sentence case, rise animation; highlight warm `#FFD36B`.
-- Keywords sparingly (emotions, places, the turn), in Copse at 1.3×. Some lines without any keyword.
+- Chunk mode (3–4 words), sentence case, rise animation; a soft highlight, close to the text color.
+- Keywords sparingly (emotions, places, the turn) at 1.3×, in a face with personality (a serif works well). Some lines without any keyword.
 - Optional: hook line as a title in the upper third for the first 2–3 s.
 
 ## Zooms and effects
 
-- Slow push-ins (`zoom` 1.0 → 1.08–1.12) more than punch-ins; punch-in only at the turn.
-- Effects: soft flash or dip to black between chapters; black & white for memories; light leaks for travel. No glitch, no shake (except a real shock in the story).
+- Slow push-ins (`zoom` 1.0 → 1.08–1.12) more than punch-ins; a strong punch-in (1.2) only at the turn. Cover the other cuts with B-roll, or step 0.1 between neighbors.
+- Effects: `dip` to black or a soft `flash` with `decay` between chapters; black & white for memories; light leaks for travel. No glitch, no shake (except a real shock in the story).
 - Speed ramps and time-lapses for travel and routines; match cuts between locations.
 
 ## B-roll and graphics
@@ -36,11 +36,11 @@
 - Lots of B-roll: details (hands, coffee, streets, faces), establishing shots, movement (walking, car windows).
 - Minimal graphics: a map pin with route for travel, a date stamp, a small "chapter" title. No cartoon icons.
 
-## Color and look
+## Color and light
 
-- Warm, filmic grade (lifted blacks a bit, warm highlights), natural skin; or a consistent cool look for melancholic stories.
-- Palette for text: warm white, gold `#FFD36B`, peach `#FF9F5A`.
-- Fonts: Montserrat (captions), Copse (titles, keywords), Inter (dates/labels).
+- Warm, filmic grade (`temperature` 0.15, `blacks` 0.25, `grain` 0.15), natural skin; or a consistent cool look for melancholic stories.
+- Light tells the story: a colder, darker image on the way down; a warm `light` that enters with the resolution. Change it on a cut or over a whole line, never abruptly inside a shot.
+- Type roles: quiet sans for captions, a face with character for titles and keywords, small neutral labels for dates and places. Off-white text feels warmer than pure white.
 
 ## Sound
 

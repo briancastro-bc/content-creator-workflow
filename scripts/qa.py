@@ -10,18 +10,21 @@ no ML) fails on watermark/logo/editing-tool branding in job.json/edit.json overl
 video-references/ (unless listed in ``cleared_references``); it warns on editor metadata tags.
 
 Writes ``<stem>.qa.json`` (in jobs/<job>/work/qa/ with --job, else beside the video).
-Exit codes: 0 pass, 1 any failure, 2 incomplete (a check could not run, e.g. no ffmpeg).
+Exit codes: 0 pass, 1 any failure, 2 incomplete (a check could not run, e.g. no ffmpeg),
+3 refused (--job belongs to another agent or is busy).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
+import agents
 import wf_common as wc
 
 FPS_TOLERANCE = 0.01
@@ -191,26 +194,25 @@ def _overlay_findings(overlays: Any, approved: set[str], where: str) -> list[str
     return out
 
 
-def _enables(value: Any) -> bool:
-    """A watermark entry enables one unless it is the config guard ``{"allowed": false}``."""
-    if isinstance(value, dict) and "allowed" in value:
-        return bool(value["allowed"])
-    return bool(value)
+def _enables_watermark(value: Any) -> bool:
+    """Anything truthy, except exactly ``{"allowed": false}``: the flag every job's config snapshot carries."""
+    disabled = isinstance(value, dict) and set(value) == {"allowed"} and value["allowed"] is False
+    return bool(value) and not disabled
 
 
 def watermark_findings(edit: dict, job: dict) -> list[str]:
     """Failures for watermarks / editing-tool branding in the edit or job."""
     findings: list[str] = []
-    if job.get("watermark"):
+    if _enables_watermark(job.get("watermark")):
         findings.append("job.json watermark is enabled: watermarks are never allowed")
     approved = {str(x) for x in job.get("approved_overlays") or []}
     findings += _overlay_findings(edit.get("overlays"), approved, "edit.overlays")
     findings += _overlay_findings(job.get("overlays"), approved, "job.overlays")
     for source, name in ((edit, "edit"), (job, "job")):
         for path, key, value in _walk(source):
-            if path == "watermark":
+            if name == "job" and path == "watermark":
                 continue  # top-level job flag handled above
-            if key.lower() in WATERMARK_KEYS and _enables(value):
+            if key.lower() in WATERMARK_KEYS and _enables_watermark(value):
                 findings.append(f"{name}.{path} enables a watermark")
     fixes = (edit.get("captions") or {}).get("fixes") or {}
     texts = [(f"edit.captions.fixes.{k}", v) for k, v in fixes.items() if isinstance(v, str)]
@@ -292,9 +294,24 @@ def run(args: argparse.Namespace) -> int:
     video = args.video.resolve()
     if not video.exists():
         raise wc.WorkflowError(f"video not found: {args.video}")
-    ws = wc.current_workspace()
     job_path = wc.resolve_job(args.job) if args.job else None
-    job = wc.load_job(job_path) if job_path else {}
+    with agents.operation(job_path, "qa") if job_path else contextlib.nullcontext({}) as job:
+        return _check_video(args, video, job_path, job)
+
+
+def _foreign_job(video: Path) -> str | None:
+    """``<job> of agent '<owner>'`` when ``video`` is a deliverable of a job the caller may not change."""
+    agent, name = wc.current_agent(), wc.rel(video)
+    for path in wc.list_job_dirs():
+        job = wc.peek_job(path)
+        if agents.access(job, agent) == "refuse" and any(
+                h.get("event") == "delivered" and h.get("file") == name for h in job.get("history") or []):
+            return f"{wc.job_ref(path)} of agent '{wc.job_owner(job)}'"
+    return None
+
+
+def _check_video(args: argparse.Namespace, video: Path, job_path: Path | None, job: dict) -> int:
+    ws = wc.current_workspace()
     if job_path:
         config, sources, warnings = wc.job_config(job, ws)
     else:  # a deliverable in out/<project>/… is checked against its project's config
@@ -302,7 +319,7 @@ def run(args: argparse.Namespace) -> int:
     for w in warnings:
         wc.warn(w)
     edit_path = job_path / "edit.json" if job_path else None
-    edit = wc.read_json(edit_path, default={}) if edit_path else {}
+    edit = (wc.read_json_object(edit_path) if edit_path else None) or {}
     preview = video.stem.endswith("_preview")
     info = wc.probe(video)
     loud = measure_loudness(video) if info and info.get("has_audio") else None
@@ -317,23 +334,30 @@ def run(args: argparse.Namespace) -> int:
     if not any(c["id"] in ("watermark_guard", "reference_footage") for c in checks):
         checks.append(_check("watermark_guard", "pass", "no watermark/branding rules triggered"
                              + ("" if job_path else " (no --job: only metadata checked)")))
+    for c in checks:
+        print(f"[{c['status'].upper():<4}] {c['id']:<20} {c['detail']}")
+    status = overall(checks)
+    exit_code = {"pass": 0, "fail": 1}.get(status, 2)
+    foreign = None if job_path else _foreign_job(video)
+    if foreign:
+        print(f"\nQA {status.upper()} (report not written: the deliverable belongs to job {foreign})")
+        return exit_code
     report_dir = job_path / "work" / "qa" if job_path else video.parent
     sheet = wc.make_contact_sheet(video, report_dir / f"{video.stem}_safezone.jpg",
                                   (info or {}).get("duration"), safe_zone=config["safe_zone"]) if info else None
-    status = overall(checks)
     report = {"video": wc.rel(video), "checked_at": wc.now_iso(), "status": status, "probe": info,
               "loudness": loud, "contact_sheet": wc.rel(sheet) if sheet else None, "checks": checks,
               "config_sources": sources}
     report_path = report_dir / f"{video.stem}.qa.json"
     wc.write_json_atomic(report_path, report)
-    for c in checks:
-        print(f"[{c['status'].upper():<4}] {c['id']:<20} {c['detail']}")
     print(f"\nQA {status.upper()} → {wc.rel(report_path)}")
     if job_path:
-        job["status"] = f"qa_{status}"
-        wc.add_history(job, "qa", video=wc.rel(video), status=status)
-        wc.save_job(job_path, job)
-    return {"pass": 0, "fail": 1}.get(status, 2)
+        def checked(current: dict) -> None:
+            current["status"] = f"qa_{status}"
+            wc.add_history(current, "qa", video=wc.rel(video), status=status)
+
+        agents.update_job(job_path, checked)
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
-"""Create job(s): the working folder of one edit, under ``jobs/<project>/<YYYYMMDD>-<edit>/``.
+"""Create job(s): the working folder of one edit, under ``jobs/<project>/<YYYYMMDD>-<edit>-<uid>/``.
 
     wf.py new ["<title>"] [--project P] [--edit E ...] [--each | --combine] [--variant V]
-              [--inputs in/P/a.mp4 ...] [--json] [--niche datos-curiosos] [--preset random-facts]
+              [--again] [--inputs in/P/a.mp4 ...] [--json] [--niche datos-curiosos] [--preset random-facts]
               [--platforms reels,tiktok,shorts] [--duration 30-45]
               [--engine auto|ffmpeg|remotion|hyperframes] [--music none]
 
@@ -9,24 +9,33 @@ Project: --project → a path given in --inputs/--edit → the only project with
 job → otherwise exit 2 with a question for the user. Edits: every folder in/<P>/<edit>/ is one
 edit; loose media in in/<P>/ need --each (one edit per video) or --combine (one edit). Several
 pending edit folders → exit 2 with a question. --variant makes another edit of the same input.
-The job snapshots the layered config (global < project < edit) and its sources.
+If the edit already has an active job (of any agent) → exit 2 with a question; --again creates one
+more anyway. The job snapshots the layered config (global < project < edit) and its sources.
 
 Writes job.json (brief, inputs, config snapshot, history), questions.json (only for the brief
 fields left undefined), an empty answers.json, notes.md and the work/, renders/, assets/
-subfolders. An existing job is never overwritten (suffix -2, -3…).
+subfolders. Every job gets a random uid, which alone identifies it (``wf.py render k7m2xq``), and
+belongs to the agent that creates it; several agents can run ``new`` at the same time. --json prints
+``{"project", "agent", "jobs": [{"ref", "uid", "path", "agent", "edit", "pending_questions"}]}``.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
+import shutil
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+import identity
+import locks
 import projects as pj
 import wf_common as wc
 
@@ -107,17 +116,9 @@ def initial_questions(brief: dict, font_files: list[str]) -> list[dict]:
     return out
 
 
-def _unique_job_dir(jobs_dir: Path, base: str) -> Path:
-    candidate, n = jobs_dir / base, 2
-    while candidate.exists():
-        candidate = jobs_dir / f"{base}-{n}"
-        n += 1
-    return candidate
-
-
 NOTES_TEMPLATE = """# {title}
 
-Job `{job_id}` — created {created}.
+Job `{job_id}` — uid `{uid}`, agent `{agent}`, created {created}.
 
 ## Brief
 
@@ -141,8 +142,9 @@ def create_job(title: str, brief: dict, *, inputs: list[str] | None = None, jobs
                workspace: wc.Workspace | None = None) -> Path:
     """Create the job folder and its files; returns its path.
 
-    With ``project`` the job goes to ``jobs/<project>/<YYYYMMDD>-<edit>[-N]/``; without it the
-    legacy flat ``jobs/<YYYYMMDD>-<slug>/`` is used (kept for old callers).
+    With ``project`` the job goes to ``jobs/<project>/<YYYYMMDD>-<edit>-<uid>/``; without it the
+    legacy flat ``jobs/<YYYYMMDD>-<slug>-<uid>/`` is used (kept for old callers). ``job.json`` is
+    written last, so other agents never see a half-created job.
     """
     ws = workspace or wc.current_workspace()
     root = Path(root) if root else ws.root
@@ -152,34 +154,37 @@ def create_job(title: str, brief: dict, *, inputs: list[str] | None = None, jobs
     if inputs is None:
         inputs = [wc.rel(p, root) for p in wc.list_media(in_dir or ws.dir("in"), wc.VIDEO_EXTS | wc.AUDIO_EXTS | wc.IMAGE_EXTS)]
     day = today or date.today().strftime("%Y%m%d")
-    if project:
-        slug = edit or wc.edit_id(title)
-        job_path = wc.new_job_dir(project, slug, day, ws)
-    else:
-        slug = wc.slugify(title)
-        job_path = _unique_job_dir(Path(jobs_dir or ws.dir("jobs")), f"{day}-{slug}")
-    for sub in ("work", "renders", "assets"):
-        (job_path / sub).mkdir(parents=True)
-    created = wc.now_iso()
-    job = {
-        "id": job_path.name, "slug": slug, "title": title, "created_at": created, "status": "created",
-        "project": project, "edit": slug if project else None, "variant": variant, "edit_dir": edit_dir,
-        "brief": full_brief, "inputs": inputs,
-        "canvas": config.get("canvas"), "resolution_ladder": config.get("resolution_ladder"),
-        "config_sources": config_sources or [], "effective_config": config,
-        "watermark": False, "approved_overlays": [], "cleared_references": [], "history": [],
-    }
-    wc.add_history(job, "created", inputs=len(inputs))
+    slug = (edit or wc.edit_id(title)) if project else wc.slugify(title)
     if font_files is None:
         font_files = [p.name for p in wc.list_media(fonts_dir or ws.dir("fonts"), FONT_EXTS, recursive=True)]
     questions = initial_questions(full_brief, font_files)
-    wc.save_job(job_path, job)
-    wc.write_json_atomic(job_path / "questions.json", questions)
-    wc.write_json_atomic(job_path / "answers.json", {})
-    ref = wc.job_ref(job_path, ws.dir("jobs")) if project else job_path.name
+    agent, created = wc.current_agent(), wc.now_iso()
+    owner = {"id": agent.id, "provider": agent.provider, "claimed_at": created} if agent.id else None
     brief_md = "\n".join(f"- {k}: {v if v is not None else '(pending question)'}" for k, v in full_brief.items())
-    (job_path / "notes.md").write_text(
-        NOTES_TEMPLATE.format(title=title, job_id=ref, created=created, brief=brief_md), encoding="utf-8")
+    job_path, uid = wc.claim_job_dir(project, slug, day, ws, jobs_dir)
+    try:
+        job = {
+            "id": job_path.name, "uid": uid, "agent": owner, "slug": slug, "title": title,
+            "created_at": created, "status": "created",
+            "project": project, "edit": slug if project else None, "variant": variant, "edit_dir": edit_dir,
+            "brief": full_brief, "inputs": inputs,
+            "canvas": config.get("canvas"), "resolution_ladder": config.get("resolution_ladder"),
+            "config_sources": config_sources or [], "effective_config": config,
+            "watermark": False, "approved_overlays": [], "cleared_references": [], "history": [],
+        }
+        wc.add_history(job, "created", inputs=len(inputs))
+        ref = wc.job_ref(job_path, ws.dir("jobs")) if project else job_path.name
+        for sub in ("work", "renders", "assets"):
+            (job_path / sub).mkdir()
+        wc.write_json_atomic(job_path / "questions.json", questions)
+        wc.write_json_atomic(job_path / "answers.json", {})
+        (job_path / "notes.md").write_text(
+            NOTES_TEMPLATE.format(title=title, job_id=ref, uid=uid, agent=agent.id or "none", created=created,
+                                  brief=brief_md), encoding="utf-8")
+        wc.save_job(job_path, job)
+    except BaseException:
+        shutil.rmtree(job_path, ignore_errors=True)  # the folder this call created; it never was a job
+        raise
     return job_path
 
 
@@ -194,6 +199,7 @@ class Unit:
     inputs: list[str]
     edit_dir: str | None = None
     title: str | None = None
+    file: str | None = None  # the loose input this edit is named after
 
 
 class NeedsAnswers(Exception):
@@ -210,11 +216,25 @@ def _covers(edit: dict, inputs: list[str]) -> bool:
 
 def _find_edit(project: dict, name: str) -> dict:
     wanted = wc.slugify(Path(name).name)
-    for e in project["edits"]:
-        if e["id"] == wanted or e["folder"] == name.rstrip("/"):
-            return e
+    found = [e for e in project["edits"] if e["folder"] == name.rstrip("/")] \
+        or [e for e in project["edits"] if e["id"] == wanted]
+    if found:
+        return found[0]
     known = ", ".join(e["id"] for e in project["edits"]) or "none"
     raise wc.WorkflowError(f"edit '{name}' not found in project {project['name']} (edits: {known})")
+
+
+def loose_ids(project: dict) -> dict[str, str]:
+    """Pure: the edit id of every loose input, all different and independent of the options of ``new``.
+
+    The id is the file name without extension. Where that is not unique in the project, the extension
+    is appended (``clip-mp4``, ``clip-mov``), and a hash of the name if it is still not enough.
+    """
+    ids = {i: wc.edit_id(Path(i).stem) for i in project["loose_inputs"]}
+    for extra in (lambda i: Path(i).suffix, lambda i: hashlib.sha256(Path(i).name.encode()).hexdigest()[:6]):
+        count = Counter([*ids.values(), *(e["id"] for e in project["edits"])])
+        ids = {i: name if count[name] == 1 else f"{name}-{wc.slugify(extra(i))}" for i, name in ids.items()}
+    return ids
 
 
 def plan_units(project: dict, edits: list[str] | None = None, each: bool = False, combine: bool = False,
@@ -229,17 +249,17 @@ def plan_units(project: dict, edits: list[str] | None = None, each: bool = False
         raise wc.WorkflowError("--each and --combine are exclusive")
     if inputs:
         folder = next((e for e in project["edits"] if _covers(e, inputs)), None)
-        name = title or (folder["id"] if folder else Path(inputs[0]).stem)
-        return [Unit(wc.edit_id(name, variant), list(inputs), folder["folder"] if folder else None, title)]
-    units = []
-    for name in edits or []:
-        e = _find_edit(project, name)
-        units.append(Unit(wc.edit_id(e["id"], variant), e["inputs"], e["folder"]))
+        loose_id = loose_ids(project).get(inputs[0]) if len(inputs) == 1 and not title else None
+        name = title or loose_id or (folder["id"] if folder else Path(inputs[0]).stem)
+        return [Unit(wc.edit_id(name, variant), list(inputs), folder["folder"] if folder else None, title,
+                     inputs[0] if loose_id else None)]
+    chosen = {e["folder"]: e for e in (_find_edit(project, name) for name in edits or [])}  # repeated: once
+    units = [Unit(wc.edit_id(e["id"], variant), e["inputs"], e["folder"]) for e in chosen.values()]
     loose = project["loose_inputs"]
     if (each or combine) and not loose:
         raise wc.WorkflowError(f"project {project['name']} has no loose inputs in in/{project['name']}/")
     if each:
-        units += [Unit(wc.edit_id(Path(i).stem, variant), [i]) for i in loose]
+        units += [Unit(wc.edit_id(name, variant), [i], file=i) for i, name in loose_ids(project).items()]
     if combine:
         units.append(Unit(wc.edit_id(title or "combined", variant), list(loose), None, title))
     if units:
@@ -281,8 +301,11 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
     split.add_argument("--each", action="store_true", help="one edit per loose video in in/<project>/")
     split.add_argument("--combine", action="store_true", help="one edit with every loose input")
     p.add_argument("--variant", help="another edit of the same input: edit id becomes <edit>-<variant>")
+    p.add_argument("--again", action="store_true",
+                   help="the user wants one more job for an edit that already has an active one")
     p.add_argument("--inputs", nargs="+", help="explicit input files (inside in/<project>/)")
-    p.add_argument("--json", action="store_true", help="print pending questions as JSON when ambiguous")
+    p.add_argument("--json", action="store_true",
+                   help="print the created jobs, or the pending questions (exit 2), as JSON")
     p.add_argument("--niche")
     p.add_argument("--preset", help=", ".join(name for name, _ in PRESETS))
     p.add_argument("--platforms", help="comma-separated: reels,tiktok,shorts")
@@ -318,12 +341,60 @@ def _ask(questions: list[dict], as_json: bool, hint: str) -> int:
     return 2
 
 
+def _ensure_identity() -> None:
+    """Give an unidentified caller an identity, so that its new jobs have an owner."""
+    agent = wc.current_agent()
+    if agent.id is None:
+        os.environ["WF_AGENT_ID"] = identity.mint_agent_id(agent.provider)
+        wc.warn(f"no agent identity found: you are now '{os.environ['WF_AGENT_ID']}'. "
+                f"Pass --agent {os.environ['WF_AGENT_ID']} in every following command")
+
+
+def _summary(job_path: Path, ws: wc.Workspace) -> dict:
+    job = wc.load_job(job_path)
+    return {"ref": wc.job_ref(job_path, ws.dir("jobs")), "uid": job["uid"], "path": wc.rel(job_path, ws.root),
+            "agent": wc.job_owner(job), "edit": job["edit"],
+            "pending_questions": len(wc.read_json(job_path / "questions.json", default=[]))}
+
+
+def _create_units(units: list[Unit], project: str, brief: dict, variant: str | None, ws: wc.Workspace,
+                  say: Callable[[str], None]) -> list[dict]:
+    """Create one job per unit; every config is validated before the first one is created."""
+    fonts = [a["name"] for a in wc.resolve_assets("fonts", project, FONT_EXTS, ws)]
+    configs = [wc.load_effective_config(project, unit.edit_dir, workspace=ws) for unit in units]
+    _ensure_identity()
+    created: list[dict] = []
+    for unit, (config, sources, warnings) in zip(units, configs):
+        for w in warnings:
+            wc.warn(w)
+        try:
+            path = create_job(unit.title or unit.edit, brief, inputs=unit.inputs, config=config, project=project,
+                              edit=unit.edit, variant=wc.slugify(variant) if variant else None,
+                              edit_dir=unit.edit_dir, config_sources=sources, font_files=fonts, workspace=ws)
+        except (OSError, wc.WorkflowError) as exc:
+            done = ", ".join(c["ref"] for c in created) or "none"
+            raise wc.WorkflowError(f"job for edit '{unit.edit}' not created: {exc}. Jobs created before the "
+                                   f"failure (valid, do not create them again): {done}") from exc
+        job = _summary(path, ws)
+        created.append(job)
+        say(f"Created job {job['path']}  ({len(unit.inputs)} input(s), config: {' < '.join(sources)})")
+        ref = f"{project}/{job['uid']}"
+        say(f"  uid {job['uid']}, agent {job['agent']} — use {ref} in every command")
+        say(f"  pending questions: {job['pending_questions']} → python scripts/wf.py questions {ref}")
+    return created
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         parse_duration(args.duration)
     except ValueError as exc:
         raise wc.WorkflowError(str(exc)) from exc
     ws = wc.current_workspace()
+    with locks.workspace(ws):  # discover → plan → create sees a workspace no other `new` is changing
+        return _run_locked(args, ws)
+
+
+def _run_locked(args: argparse.Namespace, ws: wc.Workspace) -> int:
     language = wc.load_effective_config(workspace=ws)[0].get("language", "es")
     data = pj.discover(ws)
     inputs = _rel_inputs(args.inputs, ws) if args.inputs else None
@@ -342,22 +413,21 @@ def run(args: argparse.Namespace) -> int:
     except NeedsAnswers as exc:
         return _ask(exc.questions, args.json,
                     "Ask the user, then rerun with --edit <id> (repeatable) and/or --each | --combine.")
+    variant = wc.slugify(args.variant) if args.variant else None
+    existing = {unit.edit: pj.active_jobs(project, unit.edit, unit.file, variant) for unit in units}
+    if not args.again and any(existing.values()):
+        return _ask([pj.existing_job_question(edit, jobs, language) for edit, jobs in existing.items() if jobs],
+                    args.json, "Nothing was created. Ask the user, then rerun with --variant <name> or --again, or "
+                               "work on the existing job (wf.py claim <job> --take-over if it is another agent's).")
     platforms = [p.strip() for p in args.platforms.split(",") if p.strip()] if args.platforms else None
     brief = {"niche": args.niche, "preset": args.preset, "platforms": platforms,
              "duration": args.duration, "engine": args.engine, "music": args.music}
-    fonts = [a["name"] for a in wc.resolve_assets("fonts", det.project, FONT_EXTS, ws)]
-    print(f"Project {det.project} ({det.reason})")
-    for unit in units:
-        config, sources, warnings = wc.load_effective_config(det.project, unit.edit_dir, workspace=ws)
-        for w in warnings:
-            wc.warn(w)
-        job = create_job(unit.title or unit.edit, brief, inputs=unit.inputs, config=config, project=det.project,
-                         edit=unit.edit, variant=wc.slugify(args.variant) if args.variant else None,
-                         edit_dir=unit.edit_dir, config_sources=sources, font_files=fonts, workspace=ws)
-        ref = wc.job_ref(job, ws.dir("jobs"))
-        pending = wc.read_json(job / "questions.json", default=[])
-        print(f"Created job {wc.rel(job, ws.root)}  ({len(unit.inputs)} input(s), config: {' < '.join(sources)})")
-        print(f"  pending questions: {len(pending)} → python scripts/wf.py questions {ref}")
+    say = wc.log if args.json else print
+    say(f"Project {det.project} ({det.reason})")
+    created = _create_units(units, det.project, brief, args.variant, ws, say)
+    if args.json:
+        print(json.dumps({"project": det.project, "agent": wc.current_agent().id, "jobs": created},
+                         ensure_ascii=False, indent=2))
     return 0
 
 

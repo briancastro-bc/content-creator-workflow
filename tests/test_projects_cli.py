@@ -49,8 +49,9 @@ def test_new_loose_inputs_need_each_or_combine(two_projects, capsys):
 def test_new_each_creates_one_job_per_loose_video(two_projects):
     assert wf.main(["new", "--project", "app1", "--each", "--niche", "vlog"]) == 0
     names = _jobs(two_projects, "app1")
-    assert len(names) == 2 and names[0].endswith("-c") and names[1].endswith("-d")
+    assert len(names) == 2 and [n.split("-")[1] for n in names] == ["c", "d"]
     job = _load(two_projects / "jobs" / "app1" / names[0])
+    assert names[0].endswith(f"-c-{job['uid']}") and job["id"] == names[0]
     assert job["project"] == "app1" and job["edit"] == "c" and job["variant"] is None
     assert job["inputs"] == ["in/app1/c.mp4"]
     assert job["config_sources"] == ["defaults"]
@@ -119,7 +120,8 @@ def test_status_lists_projects_edits_jobs_and_last_results(two_projects, capsys)
     data = json.loads(capsys.readouterr().out)
     assert list(data["projects"]) == ["app1"]
     (summary,) = data["projects"]["app1"]["jobs"]
-    assert summary == {"ref": "app1/20261217-promo", "edit": "promo", "status": "qa_pass",
+    assert summary == {"ref": "app1/20261217-promo", "uid": None, "agent": None, "running": None,
+                       "edit": "promo", "status": "qa_pass",
                        "deliverable": "out/app1/promo/promo_v01_1440x2560.mp4", "rung": "2k", "qa": "pass"}
     assert wf.main(["status"]) == 0
     text = capsys.readouterr().out

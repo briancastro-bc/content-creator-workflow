@@ -45,10 +45,11 @@ highest feasible rung of the resolution ladder.
 | `frame-references/<project>/` · `_shared/` | Reference images (look, layout, typography). `index.json` from `wf.py refs`. |
 | `fonts/<project>/` · `_shared/` | Your fonts for captions and keywords. `fonts.json` from `wf.py fonts`. |
 | `sfx/<project>/` · `_shared/` | Your sound effects; `generated/` inside them holds synthesized ones; `catalog.json` indexes them. |
-| `jobs/<project>/<YYYYMMDD>-<edit>/` | Working folder of one edit: `job.json` (project, edit, brief, inputs, effective config + its sources, history), `questions.json`, `answers.json`, `inventory.json`, `references.json`, `edit.json`, `notes.md`, `work/`, `renders/`, `assets/`. |
+| `jobs/<project>/<YYYYMMDD>-<edit>-<uid>/` | Working folder of one edit: `job.json` (uid, owner agent, project, edit, brief, inputs, effective config + its sources, history), `questions.json`, `answers.json`, `inventory.json`, `references.json`, `edit.json`, `notes.md`, `work/`, `renders/`, `assets/`. |
+| `.wf/locks/` | Locks that keep parallel agents apart. Created on demand, git-ignored; nothing to edit. |
 | `odd/tasks/` | Feature/task documents of the workflow's own development. |
 | `.agents/skills/` (+ `.claude/skills/` symlinks) | Project skills used by the agents. |
-| `workflow.config.json` | Global configuration: canvas, ladder, encode, preview, loudness, safe zones, render limits. Projects and edits may override it (see below). |
+| `workflow.config.json` | Global configuration: canvas, ladder, encode, preview, loudness, safe zones, render limits, simultaneous renders. Projects and edits may override it (see below). |
 | `AGENTS.md` / `CLAUDE.md` | Agent instructions (`CLAUDE.md` is a synced copy of `AGENTS.md`). |
 
 ## Projects and edits (multi-project workspace)
@@ -64,7 +65,7 @@ in/
   marca-x/
     teaser/t.mp4
 out/app1/promo/promo_v01_2160x3840.mp4      out/marca-x/teaser/teaser_v01_1440x2560.mp4
-jobs/app1/20261217-promo/                   jobs/marca-x/20261217-teaser/
+jobs/app1/20261217-promo-k7m2xq/            jobs/marca-x/20261217-teaser-c3d4f5/
 fonts/app1/  fonts/marca-x/  fonts/_shared/
 sfx/app1/  sfx/_shared/generated/           video-references/app1/  frame-references/_shared/
 ```
@@ -76,9 +77,13 @@ sfx/app1/  sfx/_shared/generated/           video-references/app1/  frame-refere
   (`out/marca-x/` for `in/Marca X/`), or reuse an existing spelling.
 - **Edits.** Every sub-folder `in/<project>/<edit>/` with media is one edit (edit id = slug of the
   folder name). Media loose in `in/<project>/` need a decision: `--each` (one edit per video, id =
-  file stem) or `--combine` (one edit with all of them, id = slug of the title).
+  file stem) or `--combine` (one edit with all of them, id = slug of the title). Files that share a
+  name get the extension too: `clip.mp4` and `clip.mov` → `clip-mp4` and `clip-mov`.
 - **Variants.** Another edit of the same input: `--variant B` → edit id `promo-b`, its own job and
   `out/app1/promo-b/`.
+- **Same edit twice.** If an edit already has an active job, `wf.py new` creates nothing and asks you
+  (exit 2): a variant, continue the existing job, or one more job for the same edit (`--again`; its
+  deliverables continue the version numbers of `out/app1/promo/`).
 - **Project detection** (agents and `wf.py new`): explicit `--project` → a path you named
   (`in/app1/...`) → the only project with inputs not yet used by any job → otherwise **you are
   asked** (exit 2 with a question). Media loose at the `in/` root belong to no project: you decide
@@ -114,6 +119,8 @@ every other project) keeps the global values. Guardrails no override can break:
 - `watermark.allowed` is always `false` (an override setting `true` is ignored with a warning);
 - every `resolution_ladder` rung must be 9:16 and at least 1080x1920 (otherwise an error names the file);
 - the `canvas` stays 9:16 vertical (`aspect` `"9:16"`);
+- `parallel` applies to the whole workspace: only the global file counts, overrides are ignored with a
+  warning;
 - unknown keys produce a warning (typo detection); keys starting with `_` (e.g. `"_comment"`) are ignored.
 
 An override file is never treated as media input. `job.json` stores the effective config snapshot
@@ -124,23 +131,70 @@ config at run time and record its sources.
 
 ```bash
 python3 scripts/wf.py projects [--json]                 # projects, categories, edits, loose inputs, jobs, warnings
-python3 scripts/wf.py status [--project app1] [--json]  # projects → edits → jobs: status, last deliverable, rung, QA
+python3 scripts/wf.py status [--project app1] [--json]  # projects → edits → jobs: owner, running operation, status, last deliverable, rung, QA
 python3 scripts/wf.py --root /path/to/workspace status  # another workspace (also: WF_ROOT=/path)
 ```
 
 `projects` warns about spelling mismatches, orphan folders (an asset/out folder without
-`in/<project>/`), empty edit folders and unassigned media at the `in/` root. Job references accept
-`<project>/<job>` (`app1/20261217-promo`), `<project>/<edit>` (`app1/promo`), a job path, or any
-unique suffix across projects; an ambiguous one lists the matches.
+`in/<project>/`), empty edit folders, unreadable `job.json` files and unassigned media at the `in/` root.
+
+Every job has a random **uid** (the last part of its folder name), and the uid alone identifies it:
+`wf.py ingest k7m2xq`. Job references also accept `<project>/<uid>`, `<project>/<job>`
+(`app1/20261217-promo-k7m2xq`), `<project>/<edit>` (`app1/promo`), a job path, or a suffix made of
+whole words (`promo`, not `mo`). If several jobs match, the calling agent gets its own when it has
+exactly one among them; otherwise the command lists the matches and their owners.
 
 **Legacy flat jobs.** Jobs created before projects (`jobs/<YYYYMMDD>-<slug>/`, no `project` in
 `job.json`) still resolve, render to `out/<job>/` and use the global config only. The legacy
-`sfx/generated/` folder is not a project.
+`sfx/generated/` folder is not a project. Jobs created before uids (`jobs/app1/20261217-promo/`) keep
+working too; the first identified agent that works on one becomes its owner.
 
 ### Proposals (not implemented)
 
 - `wf.py batch <project>`: run ingest → render → qa for every job of a project.
 - A horizontal / 1:1 canvas as a future, explicit opt-in (today the canvas is always 9:16).
+
+## Several agents in parallel
+
+Start as many agents as you want, of the same or different providers, in this same folder: each one
+works on its own job. `wf.py` gives every job a uid and an owner, and refuses (exit code 3) to change
+a job that belongs to another agent.
+
+```bash
+# Agent 1 (its own terminal or session)
+python3 scripts/wf.py --agent editor-1 new --project app1 --edit promo      # → uid k7m2xq
+python3 scripts/wf.py --agent editor-1 ingest k7m2xq
+
+# Agent 2, at the same time
+python3 scripts/wf.py --agent editor-2 new --project marca-x --edit teaser  # → uid c3d4f5
+python3 scripts/wf.py --agent editor-2 ingest k7m2xq                        # exit 3: belongs to 'editor-1'
+python3 scripts/wf.py status                                                # every job, its owner, what is running
+```
+
+- **Who is who.** `--agent <id>` or `WF_AGENT_ID` set the identity. Without them, separate Claude Code
+  and Codex sessions are told apart automatically (only a hash of the session id is stored). With any
+  other tool `wf.py new` creates an id and prints it. Sub-agents of one session share its id, so each
+  one needs its own `--agent`, and so does an agent launched from inside another agent's session.
+- **You can always answer.** `wf.py questions <job>` works from any terminal, also during a render. An
+  agent can only record answers (`--answer`, `--add`) in its own job.
+- **Renders queue.** At most `parallel.max_renders` (2, in the global `workflow.config.json`) run at the
+  same time; the others wait for their turn (`queued render` in `wf.py status`) and then use the
+  `edit.json` of that moment.
+- **An agent's session ended?** Its jobs keep their owner. Tell the new agent to take the job over:
+  `python3 scripts/wf.py claim k7m2xq --take-over`. It is refused while an operation is still
+  running on the job. An agent that finishes its part can leave the job free with
+  `wf.py release k7m2xq`, and closes it with `wf.py release k7m2xq --done` once you accept the final video.
+- **A closed job stays closed.** Every command that would change it is refused (exit 3). If you want
+  another change, `wf.py claim k7m2xq` reopens it.
+- **A render was killed?** A job that says `rendering` in `wf.py status` without `running render` next to
+  it was interrupted: render it again. If `wf.py` was killed by force (`kill -9`), its render engine may
+  survive: the job stays busy, and its render slot taken, until that engine ends. If it hangs, stop the
+  engine process yourself.
+
+**Limits.** The protection is advisory: it covers what goes through `wf.py`. A tool or agent that
+writes files directly (skill scripts included) can still touch another job, so `AGENTS.md` tells
+every agent to write only inside its own job folder. It works between processes of one machine, not
+between computers that share the folder.
 
 ## Pipeline
 
@@ -150,7 +204,7 @@ All commands are `python3 scripts/wf.py <command>`; add `--help` to any of them.
 | --- | --- | --- |
 | 0 | Check the machine | `wf.py doctor` |
 | 1 | Find the project and its edits | `wf.py projects` |
-| 2 | New job(s) with the brief | `wf.py new ["<title>"] [--project app1] [--edit promo ...] [--each\|--combine] [--variant B] [--inputs in/app1/a.mp4 ...] [--niche ...] [--preset ...] [--platforms reels,tiktok,shorts] [--duration 30-45] [--engine auto\|ffmpeg\|remotion\|hyperframes] [--music none]` — undefined brief fields become questions; an ambiguous project/edit exits 2 with a question |
+| 2 | New job(s) with the brief | `wf.py new ["<title>"] [--project app1] [--edit promo ...] [--each\|--combine] [--variant B] [--again] [--inputs in/app1/a.mp4 ...] [--niche ...] [--preset ...] [--platforms reels,tiktok,shorts] [--duration 30-45] [--engine auto\|ffmpeg\|remotion\|hyperframes] [--music none]` — undefined brief fields become questions; an ambiguous project/edit, or an edit with an active job, exits 2 with a question. Prints the job's uid (`--json` for agents) |
 | 2b | Ingest inputs, index references and fonts | `wf.py ingest <job>` (probe → `inventory.json` + contact sheets; flags VFR, rotation, HDR, low resolution, no audio, horizontal sources) · `wf.py refs --job <job>` · `wf.py fonts --project app1` |
 | 3 | Analyze references | `content-creator-video-viewer` skill (hook, structure, pacing, effects, sound design) |
 | 4 | Resolve doubts | Interactive session answered by you: the agent's native question UI, or `wf.py questions <job>` in a terminal |
@@ -247,7 +301,8 @@ New recipes go in `scripts/sfx.py` as pure functions `(duration, pitch, seed) ->
 (≥ 1080x1920), fps, codec (h264/hevc), yuv420p, 48 kHz audio, loudness and duration against the
 brief, and saves a contact sheet with safe-zone guides. It writes `<stem>.qa.json`
 (`jobs/<job>/work/qa/` with `--job`). **Exit codes: 0 pass · 1 any failure · 2 incomplete** (a check
-could not run, e.g. no ffmpeg).
+could not run, e.g. no ffmpeg) **· 3 refused** (the job belongs to another agent, is closed or is busy).
+With neither `--job` nor the right to change the job that made the video, the result is only printed.
 
 The watermark guard is rule-based (no ML) and runs on `job.json` / `edit.json`:
 
@@ -280,6 +335,7 @@ use it) and a project (`--project` or the job's). `--job <job>` records the down
 5. Vertical 9:16 on the 4K → 2K → 1080p ladder, never below 1080x1920.
 6. Only your own, licensed or generated assets; never invent resources or change what was said.
 7. The agent asks before installing anything.
+8. One agent = one job: an agent never changes another agent's job unless you confirm the take-over.
 
 The full agent rules and principles live in [`AGENTS.md`](AGENTS.md).
 
@@ -291,8 +347,9 @@ uv run --with pytest pytest -q
 
 Pure logic (config and its layers/guardrails, project discovery and detection, asset lookup chain,
 naming/versioning, ladder, questions, SFX recipes, fonts, references, fetch policy, render planning,
-delivery command, QA rules, agents sync) is unit-tested without ffmpeg. Command tests run against a
-scratch workspace through `WF_ROOT`, never against the real folders.
+delivery command, QA rules, agents sync, identity and ownership) is unit-tested without ffmpeg.
+Command tests run against a scratch workspace through `WF_ROOT`, never against the real folders, and
+the parallel-agents tests start real processes at the same time.
 
 ## Contributing
 
@@ -312,5 +369,10 @@ scratch workspace through `WF_ROOT`, never against the real folders.
   asks you.
 - Several pending edits are not processed in batch yet: `wf.py new` creates the jobs, then each job
   is ingested, rendered and checked on its own (see the `batch` proposal above).
+- File locks are tested on Linux; the Windows fallbacks (`msvcrt` locks, `taskkill` to stop an engine)
+  have not been run yet. On Windows an engine that survives a killed `wf.py` does not keep the job busy;
+  it still cannot replace a later render, because every attempt writes its own file.
+- A job counts as active until it is closed with `wf.py release <job> --done`; while it is active,
+  `wf.py new` asks before creating another one for the same edit.
 - Loudness is normalized by the `content-creator-video-editor` render; other engines must deliver a
   mixed track at −14 LUFS or QA will flag it.

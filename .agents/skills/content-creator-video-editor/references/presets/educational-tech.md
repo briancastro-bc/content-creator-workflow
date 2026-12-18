@@ -2,7 +2,7 @@
 
 **For**: explainers, tutorials, tips, app and tool recommendations, programming, science, finance basics, "how to".
 **Feel**: clear, confident, useful. The viewer must understand and remember; the edit serves comprehension first and energy second.
-**Caption preset key**: `educational-tech` (chunk mode, 3 words, Montserrat ExtraBold, blue highlight).
+**Caption preset key**: `educational-tech` (chunk mode, 3 words, keywords at 1.35×).
 
 ## Structure (30–60 s)
 
@@ -21,14 +21,15 @@
 
 ## Captions and keywords
 
-- Chunk mode (2–3 words) with the spoken word highlighted in the accent; keywords are technical terms, numbers and names of tools at 1.35× in Montserrat Black.
+- Chunk mode (2–3 words) with the spoken word highlighted in the accent; keywords are technical terms, numbers and names of tools at 1.35×.
 - Captions move to the top third (`captions.y` 0.25–0.3) while a screen recording occupies the lower part.
 - Text labels on screen recordings: name the button or setting being clicked ("Settings → Privacy").
 
 ## Zooms and effects
 
-- Zoom **into the screen recording** where the action is (segment `zoom` with `focus_x`/`focus_y`), not just on the face.
+- Zoom **into the screen recording** where the action is (`zoom_to` with `focus_x`/`focus_y`, `ease: "out"` and a `zoom_dur` of 0.4–0.6 s so it arrives and holds), not just on the face.
 - Highlights: arrows, circles, a box around the important area; a cursor-follow zoom for UI.
+- `spotlight` on the part of the screen or the board being explained.
 - Few effects: zoom pulses on keywords, a clean flash between steps at most. No glitch unless the topic is tech failure.
 
 ## B-roll and graphics
@@ -37,10 +38,11 @@
 - Motion graphics: numbered step badges, checklists that tick, comparison tables, before/after panels, code blocks with typewriter, counters for stats, simple charts.
 - App and brand icons with a pop on the word that names them.
 
-## Color and look
+## Color and light
 
-- Clean and bright; neutral grade. Palette: sky blue `#6CB8FF` accent, mint `#5EE0A8` for "correct", coral `#FF7A6B` for "wrong/avoid", white text, dark graphite panels `#14110F`.
-- Fonts: Montserrat (captions), Inter (UI labels, code, typewriter), Bebas Neue (big numbers).
+- Clean and bright, neutral white balance, readable shadows (`contrast` 0.1, `whites` 0.15). Screen recordings keep their real colors: put them as overlays with `"look": false`.
+- Color roles: one accent, one "correct" and one "wrong / avoid" that are also told apart by icon, white text, dark or light panels.
+- Type roles: a legible geometric or neutral sans for captions, a monospaced or neutral face for UI labels and code, a display face for big numbers.
 
 ## Sound
 

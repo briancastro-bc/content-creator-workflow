@@ -7,9 +7,11 @@ the picture (no drawtext, overlay or logo of any kind).
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+import locks
 import wf_common as wc
 
 
@@ -45,15 +47,40 @@ def build_delivery_cmd(ffmpeg: str, src: str | Path, dst: str | Path, width: int
 
 def encode_delivery(src: Path, dst: Path, width: int, height: int, config: dict,
                     src_info: dict | None = None, preview: bool = False,
-                    runner: Callable[..., Any] = wc.run) -> Path:
-    """Encode ``src`` into ``dst``; raises WorkflowError/MissingDependency on failure."""
+                    runner: Callable[..., Any] | None = None) -> Path:
+    """Encode ``src`` into the new file ``dst``; raises WorkflowError/MissingDependency on failure.
+
+    ``dst`` is a private partial of the caller, who publishes or removes it: nothing is deleted here.
+    """
     ffmpeg = wc.require_ffmpeg()
     if Path(dst).exists():
         raise wc.WorkflowError(f"refusing to overwrite {dst}")
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
-    proc = runner(build_delivery_cmd(ffmpeg, src, dst, width, height, config, src_info, preview),
-                  timeout=config["render"]["timeout_seconds"])
+    timeout = config["render"]["timeout_seconds"]
+    try:
+        proc = (runner or wc.run)(build_delivery_cmd(ffmpeg, src, dst, width, height, config, src_info, preview),
+                                  timeout=timeout, pass_fds=locks.held_fds())
+    except subprocess.TimeoutExpired as exc:
+        raise wc.WorkflowError(f"delivery encode timed out after {timeout} s") from exc
     if proc.returncode != 0:
-        Path(dst).unlink(missing_ok=True)
         raise wc.WorkflowError(f"delivery encode failed: {proc.stderr.strip()[-600:]}")
     return Path(dst)
+
+
+def partial_name(slug: str, uid: str) -> str:
+    """Hidden work file of one job in the shared out dir (never counted as a version or as media)."""
+    return f".{slug}.{uid}.partial.mp4"
+
+
+def publish(partial: Path, out_dir: Path, slug: str, name_for: Callable[[str], str]) -> Path:
+    """Give ``partial`` the next free version name (``name_for("v03")``); never overwrites a file.
+
+    Versions are chosen only now, with the encode finished and under the out-dir lock, so jobs that
+    share the folder get consecutive versions.
+    """
+    with locks.out_dir(out_dir):
+        while True:
+            try:
+                return wc.publish_new(partial, Path(out_dir) / name_for(wc.next_version(out_dir, slug)))
+            except FileExistsError:
+                continue  # a program that does not use the lock took the name: next version
