@@ -7,6 +7,10 @@
 Typical flow:
     doctor → projects → new → ingest → questions → (edit with the skills) → render → qa → status
 
+Several agents can work in parallel: each one has an identity (`whoami`, `--agent ID`) and owns its
+jobs; commands on somebody else's job, or on a closed one, are refused (exit 3). `claim` / `release`
+change the owner.
+
 Multi-project workspace: in/<project>/[<edit>/], out/<project>/<edit>/, jobs/<project>/<job>/,
 fonts|sfx|video-references|frame-references/<project>/ (+ _shared/). `--root DIR` (or WF_ROOT)
 points the CLI at another workspace (scratch copies, tests).
@@ -21,15 +25,17 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
+import signal
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import identity  # noqa: E402
 import wf_common as wc  # noqa: E402
 
 # Module per subcommand, in the order they appear in --help.
-MODULES = ["doctor", "projects", "status", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "fetch", "render", "qa",
+MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "fetch", "render", "qa",
            "sync_agents"]
 
 
@@ -37,9 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wf.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, help="workspace root (default: $WF_ROOT or the repository)")
+    agent_help = "identity of the calling agent (default: $WF_AGENT_ID or the session of the provider)"
+    parser.add_argument("--agent", metavar="ID", help=agent_help)
     sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
     for name in MODULES:
         importlib.import_module(name).add_parser(sub)
+    for command in sub.choices.values():  # also accepted after the command
+        command.add_argument("--agent", metavar="ID", default=argparse.SUPPRESS, help=agent_help)
     return parser
 
 
@@ -50,8 +60,23 @@ def main(argv: list[str] | None = None) -> int:
             wc.eprint(f"error: --root {args.root} is not a directory")
             return 1
         os.environ["WF_ROOT"] = str(args.root.expanduser().resolve())
+    if args.agent is not None:
+        try:
+            os.environ["WF_AGENT_ID"] = identity.normalize_agent_id(args.agent)
+        except ValueError as exc:
+            wc.eprint(f"error: --agent: {exc}")
+            return 1
     return wc.dispatch(args)
 
 
+def _terminated(signum: int, _frame: object) -> None:
+    """SIGTERM (e.g. an agent harness timeout) unwinds like an error: engines stopped, partials removed."""
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _terminated)
+    # Closing the terminal: engines lead their own session, so nothing else would stop them (nohup still works).
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, _terminated)
     sys.exit(main())

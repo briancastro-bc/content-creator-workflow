@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import locks
 import wf_common as wc
 
 INPUT_EXTS = wc.VIDEO_EXTS | wc.AUDIO_EXTS | wc.IMAGE_EXTS
@@ -47,9 +48,11 @@ def _project_folders(ws: wc.Workspace) -> dict[str, dict[str, list[Path]]]:
 
 
 def _job_summary(path: Path, ws: wc.Workspace) -> dict:
-    job = wc.load_job(path)
-    return {"ref": wc.job_ref(path, ws.dir("jobs")), "path": wc.rel(path, ws.root),
-            "edit": job.get("edit"), "status": job.get("status"), "inputs": job.get("inputs") or []}
+    job = wc.peek_job(path)
+    return {"ref": wc.job_ref(path, ws.dir("jobs")), "path": wc.rel(path, ws.root), "uid": job.get("uid"),
+            "agent": wc.job_owner(job), "running": locks.operation_holder(path),
+            "edit": job.get("edit"), "variant": job.get("variant"), "status": job.get("status"),
+            "inputs": job.get("inputs") or []}
 
 
 def _edits(in_folders: list[Path], ws: wc.Workspace) -> tuple[list[dict], list[str], list[dict]]:
@@ -73,9 +76,11 @@ def discover(ws: wc.Workspace | None = None) -> dict:
     folders = _project_folders(ws)
     all_jobs = wc.list_job_dirs(ws.dir("jobs"))
     jobs_by_project: dict[str, list[dict]] = {}
-    legacy_jobs, used_inputs = [], set()
+    legacy_jobs, used_inputs, broken = [], set(), []
     for path in all_jobs:
         summary = _job_summary(path, ws)
+        if not wc.peek_job(path):
+            broken.append(summary["ref"])
         used_inputs.update(summary["inputs"])
         if path.parent.resolve() == ws.dir("jobs").resolve():
             legacy_jobs.append(summary)
@@ -96,6 +101,8 @@ def discover(ws: wc.Workspace | None = None) -> dict:
             "jobs": jobs_by_project.get(slug, []),
         }
         warnings += _folder_warnings(slug, cats, ws)
+    warnings += [{"code": "broken_job", "message": f"{ref}: job.json is empty or not valid JSON; its owner must fix it"}
+                 for ref in broken]
     unassigned = [wc.rel(p, ws.root) for p in wc.list_media(ws.dir("in"), INPUT_EXTS)]
     if unassigned:
         warnings.append({"code": "unassigned_inputs",
@@ -155,12 +162,26 @@ TEXT = {
                        "Carpetas de in/: el agente no adivina el proyecto."),
            "edit": ("Edición", "¿Qué edición(es) quieres crear?", "Sub-carpetas de in/<proyecto>/"),
            "split": ("Sueltos", "Hay vídeos sueltos en in/<proyecto>/: ¿cómo se editan?", None),
-           "each": "Una edición por vídeo (--each)", "combine": "Una sola edición con todos (--combine)"},
+           "each": "Una edición por vídeo (--each)", "combine": "Una sola edición con todos (--combine)",
+           "existing": ("Ya existe", "La edición «{edit}» ya tiene un trabajo activo: ¿qué hacemos?",
+                        "Trabajos activos:"),
+           "variant": ("variante", "Otra versión de la misma edición, con su propia carpeta (--variant <nombre>)"),
+           "continue": ("continuar", "Seguir en el trabajo existente; si es de otro agente, solo si confirmas que "
+                                     "ya no trabaja en él (claim --take-over)"),
+           "again": ("nuevo", "Crear igualmente otro trabajo para la misma edición (--again)"),
+           "no_owner": "sin agente"},
     "en": {"project": ("Project", "Which project is this edit for?",
                        "Folders of in/: the agent never guesses the project."),
            "edit": ("Edit", "Which edit(s) should be created?", "Sub-folders of in/<project>/"),
            "split": ("Loose media", "There are loose videos in in/<project>/: how should they be edited?", None),
-           "each": "One edit per video (--each)", "combine": "One edit with all of them (--combine)"},
+           "each": "One edit per video (--each)", "combine": "One edit with all of them (--combine)",
+           "existing": ("Exists", "The edit '{edit}' already has an active job: what should be done?",
+                        "Active jobs:"),
+           "variant": ("variant", "Another version of the same edit, in its own folder (--variant <name>)"),
+           "continue": ("continue", "Keep working on the existing job; if it belongs to another agent, only when you "
+                                    "confirm that agent no longer works on it (claim --take-over)"),
+           "again": ("new", "Create one more job for the same edit anyway (--again)"),
+           "no_owner": "no agent"},
 }
 
 
@@ -197,7 +218,33 @@ def split_question(loose: list[str], language: str | None = "es") -> dict:
                      context_extra=", ".join(loose[:10]))
 
 
+def active_jobs(project: dict, edit: str, file: str | None = None, variant: str | None = None) -> list[dict]:
+    """Open jobs of ``edit`` (a ``discover`` project entry), whoever owns them.
+
+    ``file``: the single loose input of the edit. Its id depends on the other loose files (see
+    ``new_job.loose_ids``), so the jobs of exactly that input and ``variant`` count too.
+    """
+    return [j for j in project["jobs"] if not wc.is_closed(j)
+            and (j["edit"] == edit or (file and j["inputs"] == [file] and j["variant"] == variant))]
+
+
+def existing_job_question(edit: str, jobs: list[dict], language: str | None = "es") -> dict:
+    t = _text(language)
+    described = "; ".join(f"{j['ref']} ({j['agent'] or t['no_owner']}, {j['status']})" for j in jobs)
+    q = _question("existing", t, [t["variant"], t["continue"], t["again"]], context_extra=described)
+    return {**q, "id": f"existing-{edit}", "question": q["question"].format(edit=edit)}
+
+
 # ------------------------------------------------------------------------------ CLI
+
+
+def job_label(job: dict) -> str:
+    """`` [owner, running render]`` or ``[owner, queued render]`` for the text listings ('' for an idle job without owner)."""
+    running = job.get("running")
+    state = "queued" if running and running.get("queued") else "running"
+    notes = [job.get("agent"), f"{state} {running['command'] or 'an operation'}" if running else None]
+    notes = [n for n in notes if n]
+    return f" [{', '.join(notes)}]" if notes else ""
 
 
 def format_discovery(data: dict) -> str:
@@ -215,9 +262,9 @@ def format_discovery(data: dict) -> str:
         if p["loose_inputs"]:
             lines.append(f"  loose inputs: {len(p['loose_inputs'])} → wf.py new --project {name} --each|--combine")
         for j in p["jobs"]:
-            lines.append(f"  job {j['ref']}: {j['status']}")
+            lines.append(f"  job {j['ref']}: {j['status']}{job_label(j)}")
     for j in data["legacy_jobs"]:
-        lines.append(f"\nlegacy job (no project) {j['ref']}: {j['status']}")
+        lines.append(f"\nlegacy job (no project) {j['ref']}: {j['status']}{job_label(j)}")
     if data["unassigned_inputs"]:
         lines.append(f"\nUnassigned media at in/ root: {', '.join(data['unassigned_inputs'])}")
     if data["warnings"]:

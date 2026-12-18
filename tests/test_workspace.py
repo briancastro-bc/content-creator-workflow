@@ -239,12 +239,12 @@ def test_load_config_stays_backward_compatible(tmp_path):
 
 def test_project_job_dirs_and_outputs_never_collide(two_projects):
     ws = wc.current_workspace()
-    a = wc.new_job_dir("app1", "promo", "20261217", ws)
-    a.mkdir(parents=True)
-    b = wc.new_job_dir("app1", "promo", "20261217", ws)
-    c = wc.new_job_dir("marca-x", "promo", "20261217", ws)
-    assert a == ws.root / "jobs" / "app1" / "20261217-promo"
-    assert b.name == "20261217-promo-2" and c == ws.root / "jobs" / "marca-x" / "20261217-promo"
+    a, uid_a = wc.claim_job_dir("app1", "promo", "20261217", ws)
+    b, uid_b = wc.claim_job_dir("app1", "promo", "20261217", ws)
+    c, uid_c = wc.claim_job_dir("marca-x", "promo", "20261217", ws)
+    assert a == ws.root / "jobs" / "app1" / f"20261217-promo-{uid_a}" and a.is_dir()
+    assert b.name == f"20261217-promo-{uid_b}" and c == ws.root / "jobs" / "marca-x" / f"20261217-promo-{uid_c}"
+    assert len({uid_a, uid_b, uid_c}) == 3
     job_a = {"id": a.name, "project": "app1", "edit": "promo"}
     job_c = {"id": c.name, "project": "marca-x", "edit": "promo"}
     assert wc.deliverable_dir(job_a, ws) == ws.root / "out" / "app1" / "promo"

@@ -13,16 +13,21 @@ import copy
 import json
 import os
 import re
+import secrets
 import shutil
+import signal
 import subprocess
 import sys
-import tempfile
+import time
 import unicodedata
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable, Iterable
+
+import identity
 
 # ----------------------------------------------------------------------------- paths
 
@@ -73,6 +78,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                   "top": 250, "bottom": 480, "left": 60, "right": 140},
     "watermark": {"allowed": False},
     "render": {"timeout_seconds": 7200, "min_free_disk_gb": 5},
+    # Workspace-wide, so only the global file counts (project/edit overrides are ignored).
+    "parallel": {"max_renders": 2},
 }
 
 
@@ -80,7 +87,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 
 class WorkflowError(RuntimeError):
-    """A user-facing error: the CLI prints it and exits non-zero."""
+    """A user-facing error: the CLI prints it and exits with ``exit_code``."""
+
+    exit_code = 1
+
+
+class JobRefused(WorkflowError):
+    """The job belongs to another agent, is closed, or is busy with another operation."""
+
+    exit_code = 3
 
 
 class MissingDependency(WorkflowError):
@@ -110,6 +125,14 @@ def warn(msg: str) -> None:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def current_agent() -> identity.Agent:
+    """The agent running this process (see :mod:`identity`)."""
+    try:
+        return identity.detect(os.environ)
+    except ValueError as exc:
+        raise WorkflowError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------- config
@@ -147,22 +170,41 @@ def read_json(path: Path, default: Any = None) -> Any:
     path = Path(path)
     if not path.exists():
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:  # broken JSON or encoding: these files are also edited by hand
+        raise WorkflowError(f"{rel(path)}: invalid JSON ({exc})") from exc
+
+
+def read_json_object(path: Path) -> dict | None:
+    """``read_json`` of a file that must hold an object; None when it does not exist."""
+    data = read_json(path)
+    if data is not None and not isinstance(data, dict):
+        raise WorkflowError(f"{rel(path)}: must be a JSON object")
+    return data
+
+
+def temp_sibling(path: Path) -> Path:
+    """Unique hidden name next to ``path`` with its extension (tools infer the format from it)."""
+    path = Path(path)
+    return path.with_name(f".{path.stem}.{secrets.token_hex(6)}.tmp{path.suffix}")
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Write through a temp file + ``os.replace`` so readers never see half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = temp_sibling(path)
+    try:
+        with open(tmp, "xb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
-    """Write JSON through a temp file + ``os.replace`` so readers never see half a file."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    write_bytes_atomic(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def rel(path: Path, root: Path | None = None) -> str:
@@ -239,6 +281,33 @@ def unique_path(path: Path) -> Path:
         if not candidate.exists():
             return candidate
         n += 1
+
+
+def publish_new(tmp: Path, dst: Path) -> Path:
+    """Give the finished file ``tmp`` its final name atomically; FileExistsError if ``dst`` is taken."""
+    try:
+        os.link(tmp, dst)
+    except FileExistsError:
+        raise
+    except OSError:  # no hard links here (exFAT, some network mounts): reserve the name, then replace it
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+        try:
+            os.replace(tmp, dst)
+        except BaseException:
+            Path(dst).unlink(missing_ok=True)  # our own empty placeholder
+            raise
+        return Path(dst)
+    Path(tmp).unlink()
+    return Path(dst)
+
+
+def publish_unique(tmp: Path, dst: Path) -> Path:
+    """``publish_new`` under the first free ``unique_path`` name."""
+    while True:
+        try:
+            return publish_new(tmp, unique_path(dst))
+        except FileExistsError:
+            continue  # another process took that name first
 
 
 # ------------------------------------------------------------------------ workspace
@@ -459,6 +528,13 @@ def load_effective_config(project: str | None = None, edit: str | None = None,
         layers.append(("cli", cli_overrides))
     for where, data in layers:
         warnings += [f"{where}: unknown key '{k}' (typo?)" for k in _unknown_keys(data, DEFAULT_CONFIG)]
+        for key, value in data.items():
+            if value and isinstance(DEFAULT_CONFIG.get(key), dict) and not isinstance(value, dict):
+                raise WorkflowError(f"{where}: '{key}' must be a JSON object (got {value!r})")
+        if "parallel" in data and where != rel(ws.config_path, ws.root):
+            warnings.append(f"{where}: 'parallel' ignored — it applies to the whole workspace, "
+                            f"set it in the global {CONFIG_NAME}")
+            data = {k: v for k, v in data.items() if k != "parallel"}
         if (data.get("watermark") or {}).get("allowed") is True:
             warnings.append(f"{where}: watermark.allowed=true ignored — watermarks are never allowed")
         cfg = deep_merge(cfg, data)
@@ -470,6 +546,14 @@ def load_effective_config(project: str | None = None, edit: str | None = None,
     return cfg, sources, warnings
 
 
+def max_renders(workspace: Workspace | None = None) -> int:
+    """Simultaneous renders allowed in the workspace (global ``parallel.max_renders``)."""
+    value = (load_effective_config(workspace=workspace)[0].get("parallel") or {}).get("max_renders")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise WorkflowError(f"{CONFIG_NAME}: parallel.max_renders must be an integer >= 1 (got {value!r})")
+    return value
+
+
 # ----------------------------------------------------------------------------- jobs
 
 
@@ -477,14 +561,31 @@ def job_dir(name: str, jobs_dir: Path | None = None) -> Path:
     return Path(jobs_dir or current_workspace().dir("jobs")) / name
 
 
-def new_job_dir(project: str, edit: str, today: str, workspace: Workspace | None = None) -> Path:
-    """Free ``jobs/<project>/<YYYYMMDD>-<edit>[-N]/`` path (not created)."""
-    base_dir = _ws(workspace).project_dir("jobs", project)
-    candidate, n = base_dir / f"{today}-{edit}", 2
-    while candidate.exists():
-        candidate = base_dir / f"{today}-{edit}-{n}"
-        n += 1
-    return candidate
+def claim_job_dir(project: str | None, edit: str, today: str, workspace: Workspace | None = None,
+                  jobs_dir: Path | None = None) -> tuple[Path, str]:
+    """Create ``jobs/<project>/<YYYYMMDD>-<edit>-<uid>/`` (flat without project); returns ``(path, uid)``.
+
+    The atomic ``mkdir`` is the claim: two processes never get the same folder. The folder is not
+    a job (nobody lists it) until its ``job.json`` exists, so that file must be written last.
+    """
+    ws = _ws(workspace)
+    root = Path(jobs_dir or ws.dir("jobs"))
+    base_dir = ws.project_dir("jobs", project) if project else root
+    base_dir.mkdir(parents=True, exist_ok=True)
+    while True:
+        uid = identity.new_uid()
+        if any(root.glob(f"*-{uid}")) or any(root.glob(f"*/*-{uid}")):
+            continue  # the uid alone must identify one job in the whole workspace
+        path = base_dir / f"{today}-{edit}-{uid}"
+        try:
+            path.mkdir()
+            return path, uid
+        except FileExistsError:
+            continue
+        except BaseException:  # interrupted (SIGTERM, Ctrl-C) when the folder may already exist
+            with suppress(OSError):
+                path.rmdir()
+            raise
 
 
 def deliverable_slug(job: dict) -> str:
@@ -527,17 +628,66 @@ def job_ref(job_path: Path, jobs_dir: Path | None = None) -> str:
     return rel(path)
 
 
-def _job_keys(path: Path, jobs_dir: Path) -> set[str]:
-    """Names a job answers to: ``<job>``, ``<project>/<job>`` (raw and slug) and ``<project>/<edit…>``."""
-    if path.parent.resolve() == Path(jobs_dir).resolve():
-        return {path.name}
-    short = path.name.split("-", 1)[-1]  # drop the YYYYMMDD- prefix
-    return {path.name} | {f"{p}/{n}" for p in (path.parent.name, slugify(path.parent.name))
-                          for n in (path.name, short)}
+CLOSED = "delivered"  # job status set by ``release --done``; ``claim`` reopens the job
+
+
+def is_closed(job: dict) -> bool:
+    return job.get("status") == CLOSED
+
+
+INVALID_OWNER = "(invalid)"  # never a real id, so nobody works on the job by accident
+
+
+def job_owner(job: dict) -> str | None:
+    """Id of the agent that owns the job, None for legacy or released jobs.
+
+    ``agent`` may have been edited by hand: a bare string is the id, and anything unreadable is
+    ``INVALID_OWNER`` (the job is refused until the user confirms a ``claim --take-over``).
+    """
+    agent = job.get("agent")
+    owner = agent.get("id") if isinstance(agent, dict) else agent
+    if not owner:
+        return None
+    return owner if isinstance(owner, str) else INVALID_OWNER
+
+
+def _job_names(path: Path, job: dict, jobs_dir: Path) -> tuple[set[str], set[str], set[str]]:
+    """Names a job answers to, most specific first: uid, folder name, names without uid/date.
+
+    Each one alone and as ``<project>/<name>`` (folder spelling and slug).
+    """
+    flat = path.parent.resolve() == Path(jobs_dir).resolve()
+    projects = set() if flat else {path.parent.name, slugify(path.parent.name)}
+    uid = job.get("uid")
+    without_uid = path.name.removesuffix(f"-{uid}") if uid else path.name
+    short = {without_uid, re.sub(r"^\d{8}-", "", without_uid)} | ({job["edit"]} if job.get("edit") else set())
+
+    def qualified(names: set[str]) -> set[str]:
+        return names | {f"{p}/{n}" for p in projects for n in names}
+
+    return qualified({uid} if uid else set()), qualified({path.name}), qualified(short)
+
+
+def _match_jobs(ref: str, jobs_dir: Path) -> list[tuple[Path, dict]]:
+    """Jobs matching ``ref`` at the most specific level that has any: exact names, then whole-token suffixes."""
+    jobs = [(path, peek_job(path)) for path in list_job_dirs(jobs_dir)]
+    named = [(path, job, _job_names(path, job, jobs_dir)) for path, job in jobs]
+    for level in range(3):
+        found = [(path, job) for path, job, names in named if ref in names[level]]
+        if found:
+            return found
+    return [(path, job) for path, job, names in named
+            if any(n.endswith((f"-{ref}", f"/{ref}")) for level in names for n in level)]
 
 
 def resolve_job(ref: str, jobs_dir: Path | None = None) -> Path:
-    """Find a job from a path, ``project/job``, a legacy name, or a unique suffix across projects."""
+    """Find a job from a path, its uid, ``<project>/<uid|job|edit>``, or a suffix made of whole tokens.
+
+    When several jobs match, the only one that belongs to the calling agent wins (and it is said);
+    otherwise the reference is ambiguous: the uid always identifies one job.
+    """
+    if not re.search(r"[^\W_]", ref):
+        raise WorkflowError(f"invalid job reference '{ref}' (list them with: wf.py status)")
     jobs_dir = Path(jobs_dir or current_workspace().dir("jobs"))
     as_path = Path(ref).expanduser()
     if (as_path / "job.json").exists():
@@ -545,12 +695,17 @@ def resolve_job(ref: str, jobs_dir: Path | None = None) -> Path:
     direct = jobs_dir / ref
     if (direct / "job.json").exists():
         return direct
-    matches = [path for path in list_job_dirs(jobs_dir) if any(k.endswith(ref) for k in _job_keys(path, jobs_dir))]
+    matches = _match_jobs(ref, jobs_dir)
     if len(matches) == 1:
-        return matches[0]
+        return matches[0][0]
     if len(matches) > 1:
-        refs = ", ".join(job_ref(p, jobs_dir) for p in matches)
-        raise WorkflowError(f"Job '{ref}' is ambiguous: {refs} (use <project>/<job>)")
+        me = current_agent().id
+        mine = [path for path, job in matches if me and job_owner(job) == me]
+        if len(mine) == 1:
+            log(f"'{ref}' matches {len(matches)} jobs: using yours, {job_ref(mine[0], jobs_dir)}")
+            return mine[0]
+        refs = ", ".join(f"{job_ref(p, jobs_dir)} ({job_owner(job) or 'no owner'})" for p, job in matches)
+        raise WorkflowError(f"Job '{ref}' is ambiguous: {refs} (use the uid or <project>/<job>)")
     raise WorkflowError(f"Job '{ref}' not found in {jobs_dir} (list them with: wf.py status)")
 
 
@@ -561,16 +716,27 @@ def job_config(job: dict, workspace: Workspace | None = None,
 
 
 def load_job(path: Path) -> dict:
-    return read_json(Path(path) / "job.json", default=None) or {}
+    return read_json_object(Path(path) / "job.json") or {}
+
+
+def peek_job(path: Path) -> dict:
+    """``load_job`` for listings: one broken job.json must not block the work on the other jobs."""
+    try:
+        return load_job(path)
+    except WorkflowError:
+        return {}
 
 
 def save_job(path: Path, job: dict) -> None:
+    """Write ``job.json``. Commands use ``agents.update_job``, which locks and re-reads it first."""
     write_json_atomic(Path(path) / "job.json", job)
 
 
 def add_history(job: dict, event: str, **data: Any) -> dict:
-    """Append a timestamped event to ``job['history']`` (mutates and returns ``job``)."""
-    job.setdefault("history", []).append({"at": now_iso(), "event": event, **data})
+    """Append an event (when, which agent) to ``job['history']`` (mutates and returns ``job``)."""
+    agent = current_agent().id
+    job.setdefault("history", []).append({"at": now_iso(), "event": event, **({"agent": agent} if agent else {}),
+                                          **data})
     return job
 
 
@@ -629,11 +795,55 @@ def require_ffmpeg() -> str:
     return exe
 
 
-def run(cmd: list[str], timeout: float | None = None, check: bool = False,
-        cwd: Path | None = None) -> subprocess.CompletedProcess:
-    """Run a command capturing text output. With ``check`` a failure raises WorkflowError."""
-    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                          timeout=timeout, cwd=cwd)
+STOP_GRACE = 5.0  # seconds between SIGTERM and SIGKILL
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """False when the process group has no members left."""
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # macOS: only zombies are left
+        return False
+
+
+def _stop_tree(proc: subprocess.Popen) -> None:
+    """Stop a command of :func:`run` and everything it started: TERM, a short grace, KILL."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        proc.kill()
+        return
+    alive = True
+    try:
+        alive = _signal_group(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_GRACE
+        while alive and time.monotonic() < deadline:
+            time.sleep(0.02)
+            proc.poll()  # reap the leader, or its zombie keeps the group alive
+            alive = _signal_group(proc.pid, 0)
+    finally:  # also when a second signal interrupts the grace period
+        if alive:
+            _signal_group(proc.pid, signal.SIGKILL)
+
+
+def run(cmd: list[str], timeout: float | None = None, check: bool = False, cwd: Path | None = None,
+        pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
+    """Run a command capturing text output. With ``check`` a failure raises WorkflowError.
+
+    The command leads its own process group, so a timeout, SIGTERM or Ctrl-C also stops what it
+    started (``sh -c``, ``npx``). ``pass_fds``: descriptors it inherits (POSIX; see ``locks.held_fds``).
+    """
+    group = {} if os.name == "nt" else {"start_new_session": True, "pass_fds": pass_fds}
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          errors="replace", cwd=cwd, **group) as popen:
+        try:
+            stdout, stderr = popen.communicate(timeout=timeout)
+        except BaseException:
+            _stop_tree(popen)
+            raise
+    proc = subprocess.CompletedProcess(cmd, popen.returncode, stdout, stderr)
     if check and proc.returncode != 0:
         tail = "\n".join(proc.stderr.strip().splitlines()[-15:])
         raise WorkflowError(f"Command failed ({proc.returncode}): {' '.join(map(str, cmd[:6]))}…\n{tail}")
@@ -790,14 +1000,18 @@ def contact_sheet_cmd(ffmpeg: str, src: str | Path, dst: str | Path, duration: f
 
 def make_contact_sheet(src: Path, dst: Path, duration: float | None,
                        safe_zone: dict | None = None) -> Path | None:
-    """Write a contact sheet (never overwriting); None when ffmpeg is missing or it fails."""
+    """Write a contact sheet (complete, never overwriting); None when ffmpeg is missing or it fails."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         return None
-    dst = unique_path(Path(dst))
+    dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    proc = run(contact_sheet_cmd(ffmpeg, src, dst, duration, safe_zone=safe_zone))
-    return dst if proc.returncode == 0 and dst.exists() else None
+    tmp = temp_sibling(dst)
+    try:
+        proc = run(contact_sheet_cmd(ffmpeg, src, tmp, duration, safe_zone=safe_zone))
+        return publish_unique(tmp, dst) if proc.returncode == 0 and tmp.exists() else None
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------------- CLI glue
@@ -813,12 +1027,12 @@ def standalone_main(add_parser: Callable[[Any], Any], name: str, argv: list[str]
 
 
 def dispatch(args: argparse.Namespace) -> int:
-    """Call ``args.func`` turning WorkflowError into a clean message + exit code 1."""
+    """Call ``args.func`` turning WorkflowError into a clean message + its exit code (1, or 3 = refused)."""
     try:
         return int(args.func(args) or 0)
     except WorkflowError as exc:
         eprint(f"error: {exc}")
-        return 1
+        return exc.exit_code
     except KeyboardInterrupt:
         eprint("interrupted")
         return 130

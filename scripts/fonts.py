@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import agents
+import locks
 import wf_common as wc
 
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
@@ -196,17 +198,21 @@ def flatten_files(paths: list[Path], dest: Path) -> tuple[list[Path], list[str]]
     dest.mkdir(parents=True, exist_ok=True)
     copied: list[Path] = []
     skipped: list[str] = []
-    for path in paths:
-        if path.suffix.lower() not in (".ttf", ".otf"):
-            skipped.append(f"{path.name} (libass reads only ttf/otf)")
-            continue
-        target = dest / path.name
-        if target.exists() and target.read_bytes() == path.read_bytes():
-            skipped.append(f"{path.name} (already present)")
-            continue
-        target = wc.unique_path(target)
-        shutil.copy2(path, target)
-        copied.append(target)
+    with locks.assets(dest):
+        for path in paths:
+            if path.suffix.lower() not in (".ttf", ".otf"):
+                skipped.append(f"{path.name} (libass reads only ttf/otf)")
+                continue
+            target = dest / path.name
+            if target.exists() and target.read_bytes() == path.read_bytes():
+                skipped.append(f"{path.name} (already present)")
+                continue
+            partial = wc.temp_sibling(target)
+            try:
+                shutil.copy2(path, partial)
+                copied.append(wc.publish_unique(partial, target))
+            finally:
+                partial.unlink(missing_ok=True)
     return copied, skipped
 
 
@@ -227,21 +233,21 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
 def run(args: argparse.Namespace) -> int:
     ws = wc.current_workspace()
     project = wc.slugify(args.project) if args.project else None
-    if args.fonts_dir:
-        base, manifest, target = args.fonts_dir, build_manifest(args.fonts_dir), args.fonts_dir / "fonts.json"
-        files = list_fonts(args.fonts_dir)
-    else:
-        base, manifest, target = ws.dir("fonts"), build_chain_manifest(project, ws), manifest_path(project, ws)
-        files = [base / e["file"] for e in manifest["fonts"]]
-    wc.write_json_atomic(target, manifest)
+    for output in filter(None, (args.css, args.flat, args.fonts_dir)):
+        agents.authorize_output(output)
+    base = args.fonts_dir or ws.dir("fonts")
+    target = args.fonts_dir / "fonts.json" if args.fonts_dir else manifest_path(project, ws)
+    with locks.assets(target):  # scan + write: a slower, older scan never replaces a newer one
+        manifest = build_manifest(base) if args.fonts_dir else build_chain_manifest(project, ws)
+        wc.write_json_atomic(target, manifest)
+    files = [base / e["file"] for e in manifest["fonts"]]
     print(f"{len(manifest['fonts'])} font(s) → {wc.rel(target)}")
     for e in manifest["fonts"]:
         print(f"  {e['family']} {e['style']} ({e['weight']}) — {e['file']} [{e['source']}]")
     if not manifest["fonts"]:
         print("  no fonts: add .ttf/.otf files to fonts/<project>/ or fonts/_shared/.")
     if args.css:
-        args.css.parent.mkdir(parents=True, exist_ok=True)
-        args.css.write_text(build_css(manifest["fonts"], base, args.css), encoding="utf-8")
+        wc.write_bytes_atomic(args.css, build_css(manifest["fonts"], base, args.css).encode("utf-8"))
         print(f"Wrote {wc.rel(args.css)}")
     if args.flat:
         copied, skipped = flatten_files(files, args.flat)

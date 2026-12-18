@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import agents
+import locks
 import wf_common as wc
 
 FORMAT = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
@@ -116,23 +118,26 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     job_path = wc.resolve_job(args.job) if args.job else None
-    project = wc.slugify(args.project) if args.project else (wc.load_job(job_path).get("project") if job_path else None)
+    job = agents.authorize(job_path) if job_path else {}
+    project = wc.slugify(args.project) if args.project else job.get("project")
     dest = resolve_destination(args.to, args.confirm_rights, project)
-    info = download(args.url, dest)
-    path = _downloaded_path(info)
-    if not path or not path.exists():
-        raise wc.WorkflowError("download finished but the output file could not be located")
-    sidecar = path.with_name(path.name + ".source.json")
-    wc.write_json_atomic(sidecar, build_sidecar(info, args.url, args.to, wc.now_iso(), args.confirm_rights))
+    with locks.download(args.url, dest):
+        info = download(args.url, dest)
+        path = _downloaded_path(info)
+        if not path or not path.exists():
+            raise wc.WorkflowError("download finished but the output file could not be located")
+        sidecar = path.with_name(path.name + ".source.json")
+        wc.write_json_atomic(sidecar, build_sidecar(info, args.url, args.to, wc.now_iso(), args.confirm_rights))
     print(f"Downloaded {wc.rel(path)}\n  sidecar {wc.rel(sidecar)}")
     if args.to == "references":
         print("  reference only: may contain a platform watermark; do not use it as footage.")
     if job_path:
-        job = wc.load_job(job_path)
-        if args.to == "in":
-            job.setdefault("inputs", []).append(wc.rel(path))
-        wc.add_history(job, "fetched", url=args.url, file=wc.rel(path), destination=args.to)
-        wc.save_job(job_path, job)
+        def fetched(current: dict) -> None:
+            if args.to == "in" and wc.rel(path) not in current.setdefault("inputs", []):
+                current["inputs"].append(wc.rel(path))
+            wc.add_history(current, "fetched", url=args.url, file=wc.rel(path), destination=args.to)
+
+        agents.update_own_job(job_path, fetched)  # the owner may have changed during the download
     return 0
 
 

@@ -104,6 +104,18 @@ def test_watermark_guard_flags_enabled_watermark_keys():
     assert qa.watermark_findings({"marca_de_agua": "yo"}, {})
 
 
+def test_watermark_guard_accepts_the_disabled_config_snapshot_of_every_job():
+    assert qa.watermark_findings({}, {"watermark": False, "effective_config": wc.load_effective_config()[0]}) == []
+
+
+@pytest.mark.parametrize("value", [{"allowed": True}, {"allowed": 0}, {"allowed": False, "text": "x"},
+                                   {"file": "logo.png"}, {"enabled": False}, "yo", True, ["x"]])
+def test_watermark_guard_accepts_nothing_but_the_exact_disabled_flag(value):
+    assert qa.watermark_findings({}, {"effective_config": {"watermark": value}})
+    assert qa.watermark_findings({}, {"watermark": value})
+    assert qa.watermark_findings({"watermark": value}, {})
+
+
 def test_reference_footage_guard(tmp_path):
     root = tmp_path
     base = root / "jobs" / "j"

@@ -17,6 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import agents  # noqa: E402
 import wf_common as wc  # noqa: E402
 
 SOURCE = wc.ROOT / "AGENTS.md"
@@ -51,9 +52,7 @@ def sync(source: Path = SOURCE, target: Path = TARGET) -> bool:
     target = Path(target)
     if target.is_file() and target.read_bytes() == data:
         return False
-    tmp = target.with_name(f".{target.name}.tmp")
-    tmp.write_bytes(data)
-    tmp.replace(target)
+    wc.write_bytes_atomic(target, data)
     return True
 
 
@@ -89,6 +88,7 @@ def run(args: argparse.Namespace) -> int:
             return 1
         print(f"in sync: {wc.rel(args.target)} == {wc.rel(args.source)}")
         return 0
+    agents.authorize_output(args.target)
     changed = sync(args.source, args.target)
     print(f"{'updated' if changed else 'already in sync'}: {wc.rel(args.target)} ← {wc.rel(args.source)}")
     return 0

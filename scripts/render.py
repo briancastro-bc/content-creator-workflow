@@ -12,6 +12,11 @@ in job.json and step down. The first success is delivery-encoded into
 without a project keep ``out/<job>/<slug>_vNN_…``). ``--preview`` renders once at the config
 preview size into ``…/<edit>_vNN_preview.mp4``. The config is the job's effective config
 (global < project < edit), recomputed at render time; its sources are recorded in job.json.
+Only the owner of the job renders it, one operation at a time (exit 3 otherwise), and at most
+``parallel.max_renders`` (global config) renders run in the workspace: the others queue. The encode
+goes to a hidden partial file and gets its version number when it is complete. A queued render
+reads edit.json and the config when its turn comes. Every attempt writes to its own file in
+renders/, and a timeout, SIGTERM or Ctrl-C stops the engine with everything it started.
 For project jobs the ffmpeg-skill engine gets the project's fonts (edit fonts_dir, then
 fonts/<project>/, fonts/_shared/, loose fonts/*) flattened into ``jobs/<P>/<job>/work/fonts/``.
 
@@ -34,8 +39,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import agents
 import delivery
 import fonts as fonts_mod
+import identity
+import locks
 import wf_common as wc
 
 ENGINES = ["ffmpeg-skill", "remotion", "hyperframes", "custom"]
@@ -137,7 +145,8 @@ class RenderEnv:
     """Side-effect boundary (injected in tests): command runner, prober, disk space."""
 
     def runner(self, cmd: list[str], timeout: float | None = None, cwd: Path | None = None) -> Any:
-        return wc.run(cmd, timeout=timeout, cwd=cwd)
+        # The engine inherits the locks: the job stays busy while it lives, even if wf.py is killed.
+        return wc.run(cmd, timeout=timeout, cwd=cwd, pass_fds=locks.held_fds())
 
     def prober(self, path: Path) -> dict | None:
         return wc.probe(path)
@@ -228,7 +237,7 @@ class _Plan:
         if args.engine == "remotion" and not args.composition:
             raise wc.WorkflowError("remotion needs --composition <ID>")
         self.edit_path = (args.edit or job_path / "edit.json").resolve()
-        self.edit = wc.read_json(self.edit_path) if self.edit_path.exists() else None
+        self.edit = wc.read_json_object(self.edit_path)
         if args.engine == "ffmpeg-skill" and self.edit is None and not args.dry_run:
             raise wc.WorkflowError(f"edit.json not found: {wc.rel(self.edit_path)} (write the edit first)")
         self.cwd = args.project_dir or (job_path / "remotion" if args.engine == "remotion" else None)
@@ -253,7 +262,8 @@ class _Plan:
 
     def build(self, target: dict, write: bool) -> tuple[list[str], Path]:
         renders = self.job_path / "renders"
-        output = wc.unique_path(renders / f"{self.job['slug']}_{target['name']}.mp4")
+        # Random, so that the engine of an interrupted render can never write the file of this attempt.
+        output = renders / f"{self.job['slug']}_{target['name']}_{identity.new_uid()}.mp4"
         edit_copy = None
         if self.args.engine == "ffmpeg-skill":
             edit_copy = wc.unique_path(renders / f"edit.{target['name']}.json")
@@ -267,61 +277,94 @@ class _Plan:
         return cmd, output
 
 
-def _deliver(job_path: Path, job: dict, target: dict, attempt: dict, config: dict, preview: bool) -> Path:
+def _deliver(job: dict, target: dict, attempt: dict, config: dict, preview: bool) -> Path:
+    """Encode into this job's hidden partial, then publish it as the next version."""
     out_dir = wc.deliverable_dir(job)
     out_dir.mkdir(parents=True, exist_ok=True)
-    slug = wc.deliverable_slug(job)
-    version = wc.next_version(out_dir, slug)
-    name = wc.preview_name(slug, version) if preview else \
-        wc.output_name(slug, version, target["width"], target["height"])
-    dst = out_dir / name
+    slug, width, height = wc.deliverable_slug(job), target["width"], target["height"]
+    partial = out_dir / delivery.partial_name(slug, job.get("uid") or job["id"])
+    partial.unlink(missing_ok=True)  # left by a killed render of this job: we hold its operation lock
     src = Path(attempt["output"])
-    if wc.find_ffmpeg():
-        return delivery.encode_delivery(src, dst, target["width"], target["height"], config,
-                                        src_info=attempt.get("info"), preview=preview)
-    wc.warn(f"ffmpeg missing: delivery encode skipped, copying the engine output as is. {wc.FFMPEG_HINT}")
-    shutil.copy2(src, dst)
-    return dst
+    try:
+        if wc.find_ffmpeg():
+            delivery.encode_delivery(src, partial, width, height, config, src_info=attempt.get("info"),
+                                     preview=preview)
+        else:
+            wc.warn(f"ffmpeg missing: delivery encode skipped, copying the engine output as is. {wc.FFMPEG_HINT}")
+            shutil.copy2(src, partial)
+        return delivery.publish(partial, out_dir, slug, lambda version: wc.preview_name(slug, version) if preview
+                                else wc.output_name(slug, version, width, height))
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def run(args: argparse.Namespace) -> int:
     job_path = wc.resolve_job(args.job)
-    job = wc.load_job(job_path)
+    if args.dry_run:
+        plan, targets, config, sources = _prepare(args, job_path, wc.load_job(job_path))
+        return _print_plan(plan, targets, config, sources)
+    with agents.operation(job_path, "render") as job:
+        _prepare(args, job_path, job, quiet=True)  # fail before queueing
+
+        def queued(message: str) -> None:
+            wc.log(message)
+            locks.mark_queued(job_path, True)
+
+        with locks.render_slot(wc.max_renders(), queued, command=f"render {wc.job_ref(job_path)}"):
+            locks.mark_queued(job_path, False)
+            job = wc.load_job(job_path)  # the edit, its answers and the config may have changed meanwhile
+            return _render(args, job_path, job, *_prepare(args, job_path, job))
+
+
+def _prepare(args: argparse.Namespace, job_path: Path, job: dict,
+             quiet: bool = False) -> tuple[_Plan, list[dict], dict, list[str]]:
     config, sources, warnings = wc.job_config(job)
-    for w in warnings:
+    for w in [] if quiet else warnings:
         wc.warn(w)
     try:
         targets = plan_targets(config, args.max_rung, args.min_rung, args.preview)
     except ValueError as exc:
         raise wc.WorkflowError(str(exc)) from exc
-    plan = _Plan(args, job_path, job, config)
-    if args.dry_run:
-        return _print_plan(plan, targets, config, sources)
+    return _Plan(args, job_path, job, config), targets, config, sources
+
+
+def _set_status(job_path: Path, status: str, event: str | None = None, changes: dict | None = None,
+                **data: Any) -> None:
+    def mutate(job: dict) -> None:
+        job.update(changes or {}, status=status)
+        if event:
+            wc.add_history(job, event, **data)
+
+    agents.update_job(job_path, mutate)
+
+
+def _render(args: argparse.Namespace, job_path: Path, job: dict, plan: _Plan, targets: list[dict], config: dict,
+            sources: list[str]) -> int:
     env = RenderEnv()
+    attempts: list[dict] = []
 
     def attempt(target: dict) -> dict:
         cmd, output = plan.build(target, write=True)
         wc.log(f"rendering {target['name']} ({target['width']}x{target['height']}) with {args.engine}")
         res = attempt_rung(target, cmd, output, env, config, cwd=plan.cwd)
-        wc.add_history(job, "render_attempt", **{k: v for k, v in res.items() if k != "info"})
-        wc.save_job(job_path, job)
+        logged = {k: v for k, v in res.items() if k != "info"}
+        agents.update_job(job_path, lambda current: wc.add_history(current, "render_attempt", **logged))
         return res
 
-    job["status"] = "rendering"
-    job["config_sources"], job["effective_config"] = sources, config
-    target, attempts = run_ladder(targets, attempt)
-    if target is None:
-        job["status"] = "render_failed"
-        wc.add_history(job, "render_failed", rungs=[a["rung"] for a in attempts])
-        wc.save_job(job_path, job)
-        reasons = "\n".join(f"  {a['rung']}: {a['reason']}" for a in attempts)
-        raise wc.WorkflowError(f"every rung failed (never rendering below 1080x1920):\n{reasons}")
-    final = _deliver(job_path, job, target, attempts[-1], config, args.preview)
-    job["status"] = "previewed" if args.preview else "rendered"
-    wc.add_history(job, "delivered", rung=target["name"], file=wc.rel(final),
-                   verified=attempts[-1]["verified"], seconds=sum(a["seconds"] for a in attempts),
-                   engine=args.engine, cmd=attempts[-1]["cmd"], config_sources=sources)
-    wc.save_job(job_path, job)
+    _set_status(job_path, "rendering", changes={"config_sources": sources, "effective_config": config})
+    try:
+        target, attempts = run_ladder(targets, attempt)
+        if target is None:
+            reasons = "\n".join(f"  {a['rung']}: {a['reason']}" for a in attempts)
+            raise wc.WorkflowError(f"every rung failed (never rendering below 1080x1920):\n{reasons}")
+        final = _deliver(job, target, attempts[-1], config, args.preview)
+    except BaseException as exc:  # also Ctrl-C / SIGTERM: the job must not stay "rendering"
+        _set_status(job_path, "render_failed", "render_failed", rungs=[a["rung"] for a in attempts],
+                    reason=str(exc) if isinstance(exc, Exception) else "interrupted")
+        raise
+    _set_status(job_path, "previewed" if args.preview else "rendered", "delivered", rung=target["name"],
+                file=wc.rel(final), verified=attempts[-1]["verified"], seconds=sum(a["seconds"] for a in attempts),
+                engine=args.engine, cmd=attempts[-1]["cmd"], config_sources=sources)
     print(f"Delivered {wc.rel(final)} ({target['width']}x{target['height']}, rung {target['name']})")
     print(f"Next: python scripts/wf.py qa {wc.rel(final)} --job {wc.job_ref(job_path)}")
     return 0

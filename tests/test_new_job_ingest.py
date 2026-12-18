@@ -7,6 +7,7 @@ import json
 import new_job
 import ingest
 import questions as q
+import wf_common as wc
 
 
 def test_parse_duration_range():
@@ -44,9 +45,10 @@ def test_create_job_never_overwrites(tmp_path):
                   root=tmp_path, config={"canvas": {"width": 1080}, "resolution_ladder": []}, today="20261217")
     first = new_job.create_job(brief={"niche": "datos-curiosos"}, **kwargs)
     second = new_job.create_job(brief={}, **kwargs)
-    assert first.name == "20261217-prueba-nandu"
-    assert second.name == "20261217-prueba-nandu-2"
+    assert first != second
     job = json.loads((first / "job.json").read_text())
+    assert first.name == job["id"] == f"20261217-prueba-nandu-{job['uid']}"
+    assert second.name == f"20261217-prueba-nandu-{wc.load_job(second)['uid']}"
     assert job["inputs"] == ["in/a.mp4"]
     assert job["watermark"] is False
     assert job["status"] == "created"
