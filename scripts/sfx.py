@@ -212,6 +212,24 @@ def bass_drop(d: float, p: float, seed: int) -> SfxGraph:
     return SfxGraph((_eval(expr, d),), _single("lowpass=f=400", d, 0.005, d * 0.4))
 
 
+def sea_wash(d: float, p: float, seed: int) -> SfxGraph:
+    """Distant wave: brown/pink noise that swells and recedes, low-passed (no tonal content)."""
+    f = _jit(random.Random(seed), 900 * p)
+    chain = (f"lowpass=f={fmt(f)},highpass=f=60,"
+             f"volume='0.25+0.75*sin(PI*t/{fmt(d)})':eval=frame")
+    return SfxGraph((_noise(d, "pink", seed),),
+                    _single(chain, d, d * 0.45, d * 0.5, curve_in="qsin", curve_out="qsin"))
+
+
+def soft_swell(d: float, p: float, seed: int) -> SfxGraph:
+    """Gentle airy swell (soft reverse-cymbal feel) for calm transitions and title reveals."""
+    f = _jit(random.Random(seed), 2200 * p)
+    chain = (f"highpass=f={fmt(f * 0.3)},bandpass=f={fmt(f)}:width_type=o:w=2.5,"
+             f"aecho=0.8:0.6:60|110:0.3|0.2")
+    return SfxGraph((_noise(d, "pink", seed),),
+                    _single(chain, d, d * 0.8, d * 0.2, curve_in="exp", curve_out="qsin"))
+
+
 RECIPES: dict[str, Recipe] = {r.name: r for r in [
     Recipe("whoosh", whoosh, 0.6, "Air whoosh for cuts and fast moves", ("transition", "air")),
     Recipe("swoosh", swoosh, 0.35, "Bright short swoosh for text slides", ("transition", "air", "bright")),
@@ -228,6 +246,8 @@ RECIPES: dict[str, Recipe] = {r.name: r for r in [
     Recipe("notification", notification, 0.6, "Two-tone phone notification", ("ui", "phone")),
     Recipe("swipe", swipe, 0.25, "Quick phone swipe", ("ui", "transition")),
     Recipe("bass_drop", bass_drop, 2.5, "Sub bass drop for beat drops", ("hit", "low", "music")),
+    Recipe("sea_wash", sea_wash, 3.0, "Distant wave wash for beach and calm moments", ("ambience", "nature", "calm")),
+    Recipe("soft_swell", soft_swell, 1.6, "Gentle airy swell for calm transitions and titles", ("transition", "air", "calm")),
 ]}
 
 

@@ -191,6 +191,13 @@ def _overlay_findings(overlays: Any, approved: set[str], where: str) -> list[str
     return out
 
 
+def _enables(value: Any) -> bool:
+    """A watermark entry enables one unless it is the config guard ``{"allowed": false}``."""
+    if isinstance(value, dict) and "allowed" in value:
+        return bool(value["allowed"])
+    return bool(value)
+
+
 def watermark_findings(edit: dict, job: dict) -> list[str]:
     """Failures for watermarks / editing-tool branding in the edit or job."""
     findings: list[str] = []
@@ -203,7 +210,7 @@ def watermark_findings(edit: dict, job: dict) -> list[str]:
         for path, key, value in _walk(source):
             if path == "watermark":
                 continue  # top-level job flag handled above
-            if key.lower() in WATERMARK_KEYS and value:
+            if key.lower() in WATERMARK_KEYS and _enables(value):
                 findings.append(f"{name}.{path} enables a watermark")
     fixes = (edit.get("captions") or {}).get("fixes") or {}
     texts = [(f"edit.captions.fixes.{k}", v) for k, v in fixes.items() if isinstance(v, str)]
