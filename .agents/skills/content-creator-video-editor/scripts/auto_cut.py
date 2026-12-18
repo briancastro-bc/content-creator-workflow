@@ -4,7 +4,7 @@ edit.json skeleton to refine.
 
 Usage:
   python scripts/auto_cut.py work/take1.words.json --src-file raw/take1.mp4
-         [--edit edit.json] [--preset random-facts] [--max-gap 0.35] [--pad-in 0.06] [--pad-out 0.12]
+         [--edit edit.json] [--preset general] [--max-gap 0.35] [--pad-in 0.06] [--pad-out 0.12]
          [--drop 12-18,40-41]   # word index ranges to remove (retakes, fillers, mistakes)
 
 Each run rebuilds "segments" (and "sources"/"words" for this clip) and keeps everything else
@@ -22,9 +22,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import load_json, map_words, probe, total_duration, write_json  # noqa: E402
 
 DEFAULT_EDIT = {
-    "preset": "random-facts",
+    "preset": "general",
     "output": {"path": "render/final.mp4", "width": 1080, "height": 1920, "fps": 30, "lufs": -14},
+    "style": {"fonts_dir": None, "fonts": {"caption": None, "keyword": None},
+              "colors": {"text": None, "accent": None, "highlight": None, "outline": None}},
     "sources": {}, "words": {}, "segments": [],
+    "color": {}, "look": {}, "voice": "off",
     "captions": {"enabled": True, "keywords": [], "pairs": [], "hide": [], "fixes": {}},
     "effects": [], "overlays": [], "sfx": [], "music": None,
 }

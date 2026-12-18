@@ -1,21 +1,21 @@
 {
   "skills": {
     "content-creator-script-writer": {
-      "commit": "d2f10a5b979fa5ba538059a256e5b32aef5caa82",
-      "computedHash": "f0599423105e80a6626c150b9dd7ba91eb9b4519883d4e7d1f50221641ca5727",
+      "commit": "047b9b6b593934763520944df94531659888d8c9",
+      "computedHash": "b78fd4261509043e7e694d10584c9fb0e24b2e80587751c26511a88f31cc683b",
       "skillPath": "skills/content-creator-script-writer/SKILL.md",
       "source": "briancastro-bc/skills",
       "sourceType": "github"
     },
     "content-creator-video-editor": {
-      "commit": "d2f10a5b979fa5ba538059a256e5b32aef5caa82",
-      "computedHash": "0eac7f8d3066c51b961783240e5651e2690129593fb94788edfecb9ae8c7b1f4",
+      "commit": "047b9b6b593934763520944df94531659888d8c9",
+      "computedHash": "a1f92956126dc1e747ae3fc3f079c5dff48203d277b5badbdb02a7d0f9544b4e",
       "skillPath": "skills/content-creator-video-editor/SKILL.md",
       "source": "briancastro-bc/skills",
       "sourceType": "github"
     },
     "content-creator-video-viewer": {
-      "commit": "d2f10a5b979fa5ba538059a256e5b32aef5caa82",
+      "commit": "047b9b6b593934763520944df94531659888d8c9",
       "computedHash": "d6ac6b9ae190841e9b99b04db00534fb7b6734b8b65c902578437f4c2912952f",
       "skillPath": "skills/content-creator-video-viewer/SKILL.md",
       "source": "briancastro-bc/skills",

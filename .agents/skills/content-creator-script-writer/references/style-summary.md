@@ -1,6 +1,6 @@
 # Style summary (fallback)
 
-The essentials of the creator's random-facts style. The complete guide (treatment details, glass specs, full SFX tables, motion graphics catalog) is the `random-facts` preset of the `content-creator-video-editor` skill; use it when it is installed. On-screen text always follows the user's language.
+The essentials of the creator's random-facts style. The workflow's reference kit wins over the fonts and colors below. Treatment details, glass specs, full SFX tables and the motion graphics catalog are in the `content-creator-video-editor` skill (`random-facts` preset, `captions-and-graphics.md`, `sound-design.md`); use them when it is installed. On-screen text always follows the user's language.
 
 ## Canvas
 

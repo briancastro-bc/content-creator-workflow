@@ -2,7 +2,7 @@
 
 **For**: product reviews, unboxings, UGC ads, demos, local businesses, services, personal brand offers, launches.
 **Feel**: direct, trustworthy, desirable. It must look like real people using a real product, edited tight enough to sell: problem → product → proof → action.
-**Caption preset key**: `product-ugc` (chunk mode, 2 words, Poppins Black uppercase, mint highlight; set `captions.accent`/`highlight` to the brand color when there is one).
+**Caption preset key**: `product-ugc` (chunk mode, 2 words, uppercase, keywords at 1.5×; the accent is the brand color).
 
 ## Structure (15–45 s)
 
@@ -27,7 +27,7 @@
 
 ## Zooms and effects
 
-- Punch-ins on the product details and the reaction faces.
+- Punch-ins on the product details and the reaction faces; a slow push-in with `ease: "out"` on the hero shot.
 - Speed ramps on product reveals; a satisfying slow motion for textures, pours, clicks.
 - Before/after split screens, comparison wipes; a flash on the reveal. Keep effects clean, premium.
 
@@ -37,10 +37,11 @@
 - Graphics: price tag, discount badge, rating stars (real ratings only), benefit checklist with ticks, "link in bio" arrow, brand logo end card (official logo).
 - Real reviews/screenshots only with permission; never fabricate testimonials or numbers.
 
-## Color and look
+## Color and light
 
-- Clean, bright, true-to-life colors (the product must look like the real thing); brand palette for graphics.
-- Fonts: Poppins (captions, badges), Bebas Neue (prices, numbers), Inter (small print).
+- Clean, bright and true to life: the product must look like the real thing. Correct the white balance with the product or its packaging as reference, and avoid creative LUTs and colored `light` on it.
+- Soft, large light and a controlled reflection make a product look premium; plan it when shooting. In post, a light `spotlight` separates it from the background.
+- Type roles: the brand's heavy face for captions and badges, a display face for prices and numbers, a neutral one for small print.
 
 ## Sound
 

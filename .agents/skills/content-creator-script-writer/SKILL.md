@@ -26,7 +26,7 @@ These instructions are in English, but **every deliverable follows the user's la
 - **Sound everything that moves**: every keyword, impact cut, transition, zoom on a cut, icon and motion graphic gets a matching SFX. At 2–3 key moments, add a voice effect to the creator's own voice on the keyword. All of it goes in the SFX cue sheet.
 - **Show icons** whenever an app, brand, action, object or emotion is named: friendly, eye-catching, with their own SFX.
 - **Friendly, warm accents, not harsh neon.** Use the style's palette; glow is optional, attention is not.
-- **Read the style before designing any scene.** The full visual and sound style lives in the `content-creator-video-editor` skill, preset `references/presets/random-facts.md`. If that skill is installed, read that file; if not, use `references/style-summary.md` and recommend installing the editor for the full specs.
+- **Read the style before designing any scene.** Fonts, colors and visual references come from the workflow's reference kit when there is one; otherwise use `references/style-summary.md`. For the craft (treatments, zooms, icons, graphics catalog, SFX tables), read the `random-facts` preset of the `content-creator-video-editor` skill and its companion references if that skill is installed (see "References"); if not, the summary is enough, and recommend installing the editor.
 
 ## Workflow
 
@@ -89,10 +89,10 @@ Editing is the next step, not part of this skill. When the user has recorded the
 
 ## References
 
-- `content-creator-video-editor` → `references/presets/random-facts.md` (separate skill): the full style guide: subtitle and keyword specs, palette, fonts, safe zones, zooms, shots, icons, drop-down panel, motion graphics catalog and sound design. Read it before designing scenes when the skill is installed.
-- `references/style-summary.md`: the essentials of that style, for when the editor skill is not installed.
+- `content-creator-video-editor` (separate skill), read before designing scenes when it is installed: `references/presets/random-facts.md` (structure, pacing and behavior of the format), `references/captions-and-graphics.md` (keywords, treatments, icons, drop-down panel, motion graphics catalog), `references/camera-and-effects.md` (zooms, shots, transitions) and `references/sound-design.md` (SFX and voice effect tables). It carries no fonts or palette.
+- `references/style-summary.md`: the creator's style in short (sizes, fonts, colors, rhythm, sound). It applies when the workflow's kit does not say otherwise.
 - `references/delivery-template.md`: exact structure of the delivered document.
 
 ## Assets
 
-The creator's fonts (Poppins, Copse, Bebas Neue, Inter, Montserrat) and the contact sheets of the 4 reference videos now live in `content-creator-video-editor/assets/`. Name the fonts in the script; the editor uses the files.
+This skill ships no font files or reference images, and neither does the editor: they come from the workflow's reference kit. Name the fonts in the script and list the files the editor will need under "Resources I need".

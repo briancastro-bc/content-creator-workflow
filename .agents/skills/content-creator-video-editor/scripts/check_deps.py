@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report which analysis capabilities are available and how to enable the rest.
+"""Report which editing capabilities are available and how to enable the rest.
 
 Usage: python scripts/check_deps.py [--json]
 
@@ -65,7 +65,7 @@ def main() -> int:
             print("\nTo enable what is missing:")
             for key, cmd in hints.items():
                 print(f"  {key}: {cmd}")
-            print("\nThe analysis still runs with whatever is available; missing parts are skipped and noted.")
+            print("\nThe skill still works with whatever is available; missing parts are skipped and noted.")
     return 0 if ffmpeg else 1
 
 

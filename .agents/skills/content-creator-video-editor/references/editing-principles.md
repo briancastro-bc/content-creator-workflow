@@ -1,120 +1,79 @@
 # Editing principles: the professional baseline
 
-What separates a professional short-form edit from an amateur one, for any niche. The preset in use refines these values; where they differ, the preset wins.
+What separates a professional short-form edit from an amateur one, for any niche. The project's references and the preset in use refine these values. Each craft has its own file; this one holds the decisions that come before them.
 
-## Contents
-
-1. Canvas, safe zones and export
-2. The first 2 seconds
-3. Pacing and cuts
-4. Zoom grammar
-5. Captions and keywords
-6. Transitions and effects
-7. B-roll, icons and graphics
-8. Color and image
-9. Sound
-10. Structure and ending
-11. QA checklist
-
----
+| For | Read |
+| --- | --- |
+| Zooms, transitions, effects, compositing | `camera-and-effects.md` |
+| Correction, look, light | `color-and-light.md` |
+| Text, keywords, icons, graphics | `captions-and-graphics.md` |
+| Voice, music, SFX | `sound-design.md` |
 
 ## 1. Canvas, safe zones and export
 
-- **1080 × 1920 (9:16), 30 fps.** Shoot at 60 fps if there will be slow motion or speed ramps. Horizontal footage: crop it (`fit: cover`) when the subject is centered, or use a blurred background (`fit: blur`) when the whole frame matters.
-- **Safe zone**: the platform UI covers about 220 px at the top, 400 px at the bottom and 140 px on the right. Faces, captions and key text live inside the central area. Captions usually sit at 55–70 % of the height (chest level), never in the bottom 400 px.
-- **Export**: H.264, 1080×1920, 30 fps, CRF 18 or 15–20 Mbps, AAC 320 kbps 48 kHz, loudness ≈ −14 LUFS with true peak ≤ −1 dBTP. The scripts do this by default.
+- **1080 × 1920 (9:16), 30 fps.** Horizontal footage: crop it (`fit: cover`, with `focus_x` on the subject) when the subject is enough, or use a blurred background (`fit: blur`) when the whole frame matters.
+- **Safe zone**: the platform UI covers about 220 px at the top, 400 px at the bottom and 140 px on the right. Faces, captions and key text live inside the central area.
+- **Export**: H.264, CRF 18 (or 15–20 Mbps), BT.709, AAC 320 kbps 48 kHz, ≈ −14 LUFS, true peak ≤ −1 dBTP. The scripts do this by default.
 
 ## 2. The first 2 seconds
 
 Most viewers decide in the first second. The edit has to help the hook:
 
-- **No dead start**: the first frame already moves or speaks. Cut the breath, the "hola", the reach for the camera. `time to first word` under 0.3 s.
-- **Three channels at once**: a strong first image (close-up, movement, result shown first), a hook text on screen (readable in < 1.5 s, upper third or caption position), and the spoken hook.
-- **A change inside the first second**: a punch-in, a cut, a pop of text or an SFX. Many hooks use a zoom pulse on the hook's keyword.
-- If the hook has a payoff later ("wait for the end"), flash a glimpse of the payoff in the first 1–2 s.
+- **No dead start**: the first frame already moves or speaks. Cut the breath, the greeting, the reach for the camera. Speech within 0.3 s.
+- **Three channels at once**: a strong image (close-up, movement, the result first), a text readable in under 1.5 s, and the spoken hook.
+- **A change inside the first second**: a punch-in, a cut, a text or a sound.
+- **The best light and framing of the video go here.** If the first frame is dull, start with another one.
+- If the payoff comes later, show a glimpse of it.
 
-## 3. Pacing and cuts
+## 3. Attention and pacing
 
-- **Jump cuts**: remove silences, breaths, fillers and retakes (`auto_cut.py`). Keep 60–120 ms of air before and after each phrase so the speech does not sound chopped. Keep deliberate pauses: a 0.2–0.5 s silence before an impact word makes it land.
-- **Change something every 1–3 s** (fast niches 1–2 s, storytelling 2–4 s): a cut, a zoom level, B-roll, a graphic, a text treatment. Long stretches without change are where viewers leave.
-- **Hide jump cuts** by changing the zoom level on every cut: two consecutive segments of the same take must never share the same scale (e.g. 1.0 → 1.15 → 1.0 → 1.25).
-- **Cut on the word**: the cut lands at the end of the impact word or the start of the next sentence, never in the middle of a word. In fast music-driven edits, cut on the beat.
-- **Accelerate towards the payoff**: shorter segments and more events as the video builds; one breath (a held shot, a pause) right before the reveal.
+- **One protagonist at a time.** At every moment decide what the viewer looks at (face, word, object, graphic) and make the rest step back.
+- **Jump cuts**: remove silences, breaths, fillers and retakes. Keep 60–120 ms of air around phrases, and keep the pauses that mean something.
+- **Change something every 1–3 s** (fast formats 1–2 s, storytelling 2–4 s): cut, zoom level, B-roll, graphic, light. The change should add information or emotion.
+- **Rhythm needs contrast.** Accelerate towards the payoff, with one breath just before it. A constant speed, even a fast one, becomes monotonous.
+- **Cut on the word or the gesture**: at the end of the impact word, the start of the next sentence, or in the middle of a movement; never in the middle of a word.
+- **Two neighboring pieces of the same take never share a zoom level** (at least 0.1 apart), unless B-roll covers the cut. In calm formats, prefer covering it or a gentle step of 0.1 over a visible punch.
 
-## 4. Zoom grammar
+## 4. Show what is said
 
-| Move | How (edit.json) | Use |
-| --- | --- | --- |
-| Punch-in on a cut | Next segment `zoom: 1.15–1.3` | Keyword, number, strong line; hides the jump cut |
-| Punch-out | Next segment back to `1.0` | New block, reset after an impact |
-| Slow push-in | Segment `zoom: 1.0, zoom_to: 1.1` | Tension, a serious or intimate line, building to the twist |
-| Slow pull-out / reveal | `zoom: 1.12, zoom_to: 1.0` | Revealing an object or the full frame |
-| Zoom pulse without cut | Effect `zoom` (`scale` 1.1–1.2) for the keyword's duration | Emphasis on one word inside a long take |
-| Focus | `focus_y` 0.35–0.45 keeps the eyes in the upper third when zooming | Always for talking heads |
+- When the voice names a place, object, app, number or action, show it: full-frame B-roll, an icon next to the speaker, or a motion graphic.
+- B-roll of 0.8–2.5 s, entering on its word, with the voice underneath. Literal B-roll proves; B-roll of details and reactions gives emotion. Both are better than generic stock.
+- User's footage or licensed stock; credit archive material.
 
-Max ~1.3 on phone footage: beyond that the image softens. Every zoom on a cut gets a short SFX (thump, click, soft whoosh).
+## 5. Coherence
 
-## 5. Captions and keywords
+What makes a video look designed is repetition with meaning:
 
-Most viewers watch muted at first; captions keep them while they decide to turn the sound on.
+- 2–3 effects, 2–3 keyword treatments, one icon family, one motion personality (bouncy or smooth), one look.
+- The same kind of event always looks and sounds the same.
+- The strongest resource is used once, at the payoff.
+- When in doubt, remove. A simple edit with good sound and matched color beats a busy one.
 
-- **Sync**: word-level timing from the transcript. A caption that lags the voice by more than ~0.1 s feels wrong.
-- **Mode**: one word at a time (`word`, high energy) or 2–4 words with the spoken word highlighted (`chunk`, calmer or dense speech). Each preset sets the mode.
-- **Legibility without a box**: heavy weight, white, soft dark shadow or outline; add a box or glass backing only over very busy backgrounds.
-- **Keywords**: the word to remember (the number, the surprising noun, the punchline, the brand). 1–2 per sentence, max one on screen at a time. They differ in **size** (preset scale), **color** (accent) and often **font**, and they carry a treatment (pop, slam, rise, typewriter) and an SFX. Size and font carry the emphasis too, so it survives for color-blind viewers.
-- **Hold**: a keyword stays at least 0.6 s even if the voice moves on.
-- **Correct every name, number and brand**; write numbers the way they are read fastest ("3.000", "1,3 M").
-- **Never over the face**; move them (`captions.y`) if the framing changes.
+## 6. Structure and ending
 
-## 6. Transitions and effects
-
-- The default transition is the **hard cut**. Effects are punctuation: use them on impact words, block changes and the hook, not on every cut.
-- A small vocabulary per video (2–3 effects) looks designed; ten different effects look like a template pack.
-- Common punctuation: 2-frame **flash** (white or inverted) on a reveal, 4–8 frame **shake** on an impact, **zoom pulse** on a keyword, **rgb split / glitch** for tech or "error", **black & white** for flashbacks or "the past", **blur** behind a panel.
-- Whip pans, match cuts and object-wipe transitions are best shot in camera; plan them in the shooting notes.
-- Every effect has an SFX.
-
-## 7. B-roll, icons and graphics
-
-- **Show what is said**: when the voice names a place, object, app, number or action, show it — B-roll full frame (`full: true`), an icon with a pop next to the speaker, or a motion graphic.
-- **B-roll** 0.8–2.5 s per insert, cut on the words, voice continues over it. Use the user's footage or licensed stock; credit archive material.
-- **Icons**: 180–320 px, next to the speaker (never over the face), pop in on the exact word, max 1–2 at a time, each with its SFX. Official logos for brands.
-- **Motion graphics** (counters, maps, lists, comparisons, timelines): one strong piece per scene, synced to the voice; full-frame pieces can drop in on a panel and lift to reveal the speaker again.
-
-## 8. Color and image
-
-- Match all shots of the same scene (white balance, exposure) before any look.
-- A consistent look per video: the preset's palette for graphics and a grade that fits the tone (warm and saturated for lifestyle, clean and bright for tutorials, contrasted for drama).
-- Skin tones stay natural under any look.
-- Phone footage: avoid heavy sharpening and noise; the platform compression amplifies both.
-
-## 9. Sound
-
-Viewers forgive a mediocre image, not bad audio.
-
-- **Voice first**: clean (noise reduction, high-pass ~80 Hz), present (compression, light presence boost) and always intelligible on a phone speaker.
-- **Music**: without lyrics under speech, ~18–22 dB below the voice while speaking (the render ducks it automatically), rising in the gaps; a drop or a full stop for the punchline.
-- **SFX**: on every visual event, 3–10 dB under the voice, placed 1–2 frames before the visual so they feel in sync. Vary similar sounds (2–3 different pops) so they don't tire.
-- **Silence** is a tool: 0.2–0.5 s of near-silence before an impact.
-- **Loudness**: final ≈ −14 LUFS, true peak ≤ −1 dBTP.
-
-## 10. Structure and ending
-
-- Typical short structure: **hook (0–2 s) → setup → body → twist/payoff → close**. The preset gives timings.
-- **Endings**: a loop back to the hook (rewatch), a punchline, or a short CTA (1–2 s, "follow for part 2") — never a long outro. Cut the last frame right after the last word; dead air at the end kills the loop.
+- **Hook (0–2 s) → setup → body → twist or payoff → close.** The preset gives the times.
+- **Endings**: a loop to the hook, a punchline, or a CTA of 1–2 s. Cut right after the last word; dead air kills the loop.
 - **Comment trigger** when it fits: a question, an incomplete list, a debatable claim.
 
-## 11. QA checklist
+## 7. QA checklist
 
-Before delivering, check the final render (QA sheet + a full watch on a phone if possible):
+Look at `render/qa_sheet_NN.jpg` and `render/qa_tightest.jpg`, and watch the video in full on a phone if possible.
 
-- [ ] Speech starts in the first 0.3 s; the hook has text + image + voice.
-- [ ] No silence or breath left that was not planned; no word cut in half.
-- [ ] Consecutive cuts of the same take change zoom level.
-- [ ] Captions in sync, spelled right (names, numbers), inside the safe zone, not over the face.
-- [ ] Keywords visibly bigger, max 1–2 per sentence, held ≥ 0.6 s.
-- [ ] Every zoom cut, keyword, icon, transition and graphic has its SFX; none covers a word.
-- [ ] Music under the voice, no lyrics under speech, licensed source.
-- [ ] Loudness ≈ −14 LUFS, true peak ≤ −1 dBTP; no clipping.
-- [ ] No dead frames at the end; the ending loops or closes cleanly.
-- [ ] 1080×1920, 30 fps, plays correctly.
+**Story and rhythm**
+- [ ] Speech starts in the first 0.3 s; the hook has text, image and voice.
+- [ ] No unplanned silence, no word cut in half, no dead frames at the end.
+
+**Image**
+- [ ] Every zoom has a reason, eases, and returns; neighboring cuts change level; nothing looks soft.
+- [ ] Shots of the same scene match; natural skin; nothing burned or crushed that was not so before.
+- [ ] Light and effects point at the subject, and you would miss them if they were removed.
+
+**Text and graphics**
+- [ ] Fonts and colors are the project's. Spelling of names and numbers checked.
+- [ ] Captions in sync, inside the safe zone, and clear of the face **at the tightest zoom**.
+- [ ] Keywords stand out, 1–2 per sentence, held ≥ 0.6 s.
+
+**Sound and file**
+- [ ] Every visual event has its sound or a decided silence; none covers a word.
+- [ ] Voice clear on a phone speaker; music under it and licensed.
+- [ ] ≈ −14 LUFS, true peak ≤ −1 dBTP, 1080×1920, 30 fps.
