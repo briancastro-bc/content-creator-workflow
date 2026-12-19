@@ -12,7 +12,7 @@ jobs; commands on somebody else's job, or on a closed one, are refused (exit 3).
 change the owner.
 
 Multi-project workspace: in/<project>/[<edit>/], out/<project>/<edit>/, jobs/<project>/<job>/,
-fonts|sfx|video-references|frame-references/<project>/ (+ _shared/). `--root DIR` (or WF_ROOT)
+fonts|sfx|video-references|frame-references|training/<project>/ (+ _shared/). `--root DIR` (or WF_ROOT)
 points the CLI at another workspace (scratch copies, tests).
 
 AGENTS.md is the source of truth for AI agents; `sync-agents` copies it to CLAUDE.md.
@@ -35,7 +35,7 @@ import identity  # noqa: E402
 import wf_common as wc  # noqa: E402
 
 # Module per subcommand, in the order they appear in --help.
-MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "fetch", "render", "qa",
+MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "training", "fetch", "render", "qa",
            "sync_agents"]
 
 

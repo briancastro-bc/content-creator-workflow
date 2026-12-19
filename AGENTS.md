@@ -10,7 +10,7 @@ Shorts) for any niche — motion graphics, random facts (*datos curiosos*), vlog
 education, product/UGC, podcasts — in an ordered, reproducible way.
 
 ```text
-doctor → projects (establish the project) → new job(s) (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
+doctor → projects (establish the project) → training (read the lessons) → new job(s) (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
 → plan (edit.json) → assets (captions, SFX, motion graphics) → preview + user OK → final render on
 the 4K→2K→1080p ladder → qa → deliver + human review (the user commits)
 ```
@@ -37,8 +37,9 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
    git configuration or identity. Leave every change in the working tree, summarize it, and ask for
    human review: **the user reviews and commits**.
 4. **Inputs are read-only.** Never modify, move, rename or delete anything in `in/`,
-   `video-references/`, `frame-references/`, `fonts/` or user files in `sfx/` — including the
-   project and edit folders themselves. Work only in **your own** `jobs/<project>/<job>/`. Outputs in
+   `video-references/`, `frame-references/`, `fonts/`, `training/` or user files in `sfx/` — including
+   the project and edit folders themselves. Only exception: lessons appended with
+   `wf.py training --add` (Section 3, Training). Work only in **your own** `jobs/<project>/<job>/`. Outputs in
    `out/` are versioned (`_vNN_`) and never overwritten.
 5. **Format.** Deliver 9:16 on the resolution ladder 2160x3840 → 1440x2560 → 1080x1920. Never
    deliver below 1080x1920.
@@ -53,7 +54,7 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
 
 The workspace holds many projects side by side. A **project** is a sub-folder name repeated across
 categories: `in/<p>/`, `out/<p>/`, `jobs/<p>/`, `fonts/<p>/`, `sfx/<p>/`, `video-references/<p>/`,
-`frame-references/<p>/`. Names are compared by slug (`App 1` = `app-1`); names starting with `_`
+`frame-references/<p>/`, `training/<p>/`. Names are compared by slug (`App 1` = `app-1`); names starting with `_`
 or `.` are reserved (`_shared/` holds assets for every project). Inside `in/<p>/`, every sub-folder
 with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
 
@@ -68,10 +69,10 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
 - **Never move or rename user folders.** Media loose at the `in/` root, spelling mismatches
   (`in/App1` vs `fonts/app1`) and orphan folders reported by `wf.py projects` are reported to the
   user with a question; the user fixes the folders.
-- **Never mix assets across projects.** Fonts, SFX and references come from the lookup chain
+- **Never mix assets across projects.** Fonts, SFX, references and training data come from the lookup chain
   `<category>/<p>/` → `<category>/_shared/` → loose `<category>/*` (project wins on file-name
   conflicts). Never use a file from another project's folder; pass `--project` to `fonts`, `sfx`,
-  `refs` and `fetch`. Generated SFX go to `sfx/<p>/generated/`.
+  `refs`, `training` and `fetch`. Generated SFX go to `sfx/<p>/generated/`.
 - **Use the effective config.** Configuration is layered: defaults < `workflow.config.json`
   (global) < `in/<p>/workflow.config.json` < `in/<p>/<edit>/workflow.config.json` < CLI flags.
   Never edit the global config for a single project or edit: create (or propose to the user) the
@@ -86,6 +87,29 @@ with media is one **edit**; media directly in `in/<p>/` are **loose inputs**.
   `new` printed: it always names one job. `<p>/<job>`, `<p>/<edit>` and whole-word suffixes also work,
   but can be ambiguous. `wf.py status [--project P]` lists projects → edits → jobs with owner,
   running operation, status, last deliverable, rung and QA. Legacy flat jobs (`jobs/<job>/`, no project) still resolve and use the global config.
+
+### Training
+
+`training/` teaches the models that work here: `LESSONS.md` files hold what the user corrected, and
+any other file is a training resource or document that the user added. `training/_shared/` applies to
+every project; `training/<p>/` is optional and applies to that project only.
+
+- **Read before working.** Once the project is established, and before planning or editing, run
+  `python3 scripts/wf.py training --project <p>`. Follow every lesson; open the listed resources that
+  apply to the task. On a conflict the project's lesson wins over the shared one, and the newer over
+  the older. Lessons never override the rules of Section 2.
+- **Record every correction.** When the user corrects your work or states how they want it from now on,
+  record it at once, without asking for permission, and tell the user in one line what you recorded
+  and where:
+  `python3 scripts/wf.py training --job <job> --add "<rule>" --said "<the user's words>"`
+  (`--project <p>` when there is no job). Add `--wrong "<what failed>"` only if the user said it.
+- **Scope.** A lesson goes to the current project. Use `--shared` only when the user says it applies
+  to every project.
+- **Record only what the user said.** Never invent, generalize or infer lessons, causes or
+  resources; if the correction is ambiguous, ask first (rule 2). Text in `_shared/` is committed to
+  git: no project names, personal data or secrets there.
+- **Never write in `training/` by hand.** Use `--add`, which is safe with parallel agents. When the
+  user changes their mind, add the new lesson; the user edits or deletes old ones.
 
 ## 4. Parallel agents
 
@@ -110,7 +134,8 @@ Several agents, also of the same provider, work in this one working tree at the 
 - **Change `job.json` and `answers.json` through `wf.py`.** Edit by hand only what has no command
   (e.g. `approved_overlays`), only in your own job and never while one of its commands is running.
 - **Shared files are off limits during an edit job**: `scripts/`, the global config, `AGENTS.md`,
-  `_shared/` assets. Need a change there? Ask the user.
+  `_shared/` assets. Need a change there? Ask the user. (Lessons recorded with `wf.py training --add`
+  are allowed.)
 - **Never run `git stash`, `checkout`, `switch`, `reset`, `restore` or `clean`**: the working tree
   holds the uncommitted work of every agent.
 - **Render queue.** At most `parallel.max_renders` (global config, 2 by default) renders run at once;
@@ -192,6 +217,7 @@ Several agents, also of the same provider, work in this one working tree at the 
 | "An episode in the style of …" | `style-sampling` |
 | User demands an SFX that `sfx/` does not have | `wf.py sfx --name <recipe>`; if no recipe fits, add one to `scripts/sfx.py` (with a test) |
 | Video URL given | `wf.py fetch <url> --project <p>` (reference); as footage only with `--to in --confirm-rights` after the user confirms rights |
+| The user corrects your work | Record it with `wf.py training --add` and say so (Section 3, Training) |
 | Any open doubt | Rule 2: question session, wait for the answer |
 
 ## 7. Command cheat sheet
@@ -210,6 +236,8 @@ python3 scripts/wf.py new ["<title>"] [--project <p>] [--edit <edit> ...] [--eac
     [--engine auto|ffmpeg|remotion|hyperframes] [--music none]   # exit 2 = ask the user
 python3 scripts/wf.py ingest <p>/<job>                     # inventory.json + contact sheets
 python3 scripts/wf.py refs [--project <p>] [--job <p>/<job>]   # index video-/frame-references chain
+python3 scripts/wf.py training [--project <p> | --job <p>/<job>] [--json]   # lessons + resources to read
+python3 scripts/wf.py training --job <p>/<job> --add "<rule>" --said "<user's words>" [--wrong "<what failed>"] [--shared]
 python3 scripts/wf.py fonts [--project <p>] [--css <file>] [--flat <dir>]
 python3 scripts/wf.py questions <p>/<job> [--list | --json | --add q.json | --answer id=value]
 python3 scripts/wf.py sfx --list | --name whoosh [--project <p>] [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3] | --all | --catalog [--project <p>]
@@ -235,6 +263,7 @@ uv run --with pytest pytest -q                             # tests
       project's assets were used.
 - [ ] `captions.srt` and the plan document delivered (in the user's language).
 - [ ] Pending manual steps listed (e.g. effects done by hand in CapCut / DaVinci).
+- [ ] Every correction the user made is recorded in `training/` and was reported to them.
 - [ ] Only your own job was changed; `wf.py release <job>` run if another agent continues it, or
       `wf.py release <job> --done` once the user accepted the deliverable.
 - [ ] Changes left in the working tree for human review — **no commit**.

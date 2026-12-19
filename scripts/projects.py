@@ -4,7 +4,7 @@
     wf.py projects --json     # the same as JSON (for agents)
 
 A project is a sub-folder name repeated across ``in/ out/ jobs/ fonts/ sfx/ video-references/
-frame-references/``, grouped by its slug (``App 1`` and ``app-1`` are the same project; the
+frame-references/ training/``, grouped by its slug (``App 1`` and ``app-1`` are the same project; the
 spelling mismatch is reported). Names starting with ``_`` or ``.`` are reserved. Inside
 ``in/<project>/`` every sub-folder with media is one edit; media directly in ``in/<project>/``
 are loose inputs. Nothing here moves, renames or writes user files.

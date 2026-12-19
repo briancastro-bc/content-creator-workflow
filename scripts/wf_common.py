@@ -312,8 +312,8 @@ def publish_unique(tmp: Path, dst: Path) -> Path:
 
 # ------------------------------------------------------------------------ workspace
 
-CATEGORIES = ("in", "out", "jobs", "fonts", "sfx", "video-references", "frame-references")
-ASSET_CATEGORIES = ("fonts", "sfx", "video-references", "frame-references")
+CATEGORIES = ("in", "out", "jobs", "fonts", "sfx", "video-references", "frame-references", "training")
+ASSET_CATEGORIES = ("fonts", "sfx", "video-references", "frame-references", "training")
 SHARED = "_shared"
 CONFIG_NAME = "workflow.config.json"
 # Folders the tools themselves created before projects existed; never a project.

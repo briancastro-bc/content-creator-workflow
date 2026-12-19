@@ -37,6 +37,7 @@ from typing import Any, Callable
 import identity
 import locks
 import projects as pj
+import training
 import wf_common as wc
 
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
@@ -425,6 +426,13 @@ def _run_locked(args: argparse.Namespace, ws: wc.Workspace) -> int:
     say = wc.log if args.json else print
     say(f"Project {det.project} ({det.reason})")
     created = _create_units(units, det.project, brief, args.variant, ws, say)
+    try:
+        hint = training.summary(det.project, ws)
+    except (OSError, wc.WorkflowError) as exc:  # the jobs exist already: never report them as failed
+        wc.warn(f"training data not readable: {exc}")
+    else:
+        if hint:
+            say(hint)
     if args.json:
         print(json.dumps({"project": det.project, "agent": wc.current_agent().id, "jobs": created},
                          ensure_ascii=False, indent=2))

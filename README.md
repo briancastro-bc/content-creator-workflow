@@ -45,6 +45,7 @@ highest feasible rung of the resolution ladder.
 | `frame-references/<project>/` · `_shared/` | Reference images (look, layout, typography). `index.json` from `wf.py refs`. |
 | `fonts/<project>/` · `_shared/` | Your fonts for captions and keywords. `fonts.json` from `wf.py fonts`. |
 | `sfx/<project>/` · `_shared/` | Your sound effects; `generated/` inside them holds synthesized ones; `catalog.json` indexes them. |
+| `training/<project>/` · `_shared/` | What the agents learn from you: `LESSONS.md` (your corrections) plus any document or resource you add. Only `_shared/` is versioned in git. |
 | `jobs/<project>/<YYYYMMDD>-<edit>-<uid>/` | Working folder of one edit: `job.json` (uid, owner agent, project, edit, brief, inputs, effective config + its sources, history), `questions.json`, `answers.json`, `inventory.json`, `references.json`, `edit.json`, `notes.md`, `work/`, `renders/`, `assets/`. |
 | `.wf/locks/` | Locks that keep parallel agents apart. Created on demand, git-ignored; nothing to edit. |
 | `odd/tasks/` | Feature/task documents of the workflow's own development. |
@@ -68,10 +69,11 @@ out/app1/promo/promo_v01_2160x3840.mp4      out/marca-x/teaser/teaser_v01_1440x2
 jobs/app1/20261217-promo-k7m2xq/            jobs/marca-x/20261217-teaser-c3d4f5/
 fonts/app1/  fonts/marca-x/  fonts/_shared/
 sfx/app1/  sfx/_shared/generated/           video-references/app1/  frame-references/_shared/
+training/app1/  training/_shared/
 ```
 
 - **Project = the sub-folder name**, the same in every category (`in/ out/ jobs/ fonts/ sfx/
-  video-references/ frame-references/`). Names are compared by slug, so `App 1`, `app-1` and `APP-1`
+  video-references/ frame-references/ training/`). Names are compared by slug, so `App 1`, `app-1` and `APP-1`
   are one project (the mismatch is reported). Names starting with `_` or `.` are reserved
   (`_shared/`, `.contact/`) and never projects. Folders the tools create use the slug
   (`out/marca-x/` for `in/Marca X/`), or reuse an existing spelling.
@@ -88,9 +90,34 @@ sfx/app1/  sfx/_shared/generated/           video-references/app1/  frame-refere
   (`in/app1/...`) → the only project with inputs not yet used by any job → otherwise **you are
   asked** (exit 2 with a question). Media loose at the `in/` root belong to no project: you decide
   where they go; agents never move or rename your folders.
-- **Asset lookup chain** (fonts, sfx, video-references, frame-references): `<category>/<project>/`
+- **Asset lookup chain** (fonts, sfx, video-references, frame-references, training): `<category>/<project>/`
   → `<category>/_shared/` → loose files at `<category>/` root (legacy, shared). Project files win
   on file-name conflicts; another project's assets are never visible.
+
+### Training data
+
+`training/` is where the agents learn from their mistakes. When you correct something, the agent
+records it automatically in `LESSONS.md` and tells you; before working on a project, every agent reads
+the project's lessons and the shared ones.
+
+```bash
+python3 scripts/wf.py training --project app1     # what an agent reads before working on app1
+python3 scripts/wf.py training --project app1 \
+    --add "Captions above the lower third" --said "sube los subtítulos"    # training/app1/LESSONS.md
+python3 scripts/wf.py training --shared \
+    --add "Never use emojis in captions" --said "en ningún proyecto uses emojis"   # training/_shared/LESSONS.md
+```
+
+- **Scope.** Lessons go to the current project. They go to `_shared/` only when you say that they apply to
+  every project.
+- **What is recorded.** The date, your indication, the rule, the job (project lessons only) and, if you
+  said it, what went wrong. Agents never add lessons of their own.
+- **Conflicts.** Every `LESSONS.md` applies: the project wins over `_shared/`, and a newer lesson over an
+  older one. Other files follow the lookup chain, compared by their path inside the folder.
+- **Your files.** Put guides, examples or any other resource in `training/<project>/` or
+  `training/_shared/`; agents never modify them. Edit or delete lessons by hand whenever you want.
+- **Git.** Only `training/_shared/` is versioned, with everything you put in it (mind large files and
+  private data). The training data of each project stays on your machine.
 
 ### Layered configuration
 
@@ -204,6 +231,7 @@ All commands are `python3 scripts/wf.py <command>`; add `--help` to any of them.
 | --- | --- | --- |
 | 0 | Check the machine | `wf.py doctor` |
 | 1 | Find the project and its edits | `wf.py projects` |
+| 1b | Read the lessons and training resources | `wf.py training --project app1` |
 | 2 | New job(s) with the brief | `wf.py new ["<title>"] [--project app1] [--edit promo ...] [--each\|--combine] [--variant B] [--again] [--inputs in/app1/a.mp4 ...] [--niche ...] [--preset ...] [--platforms reels,tiktok,shorts] [--duration 30-45] [--engine auto\|ffmpeg\|remotion\|hyperframes] [--music none]` — undefined brief fields become questions; an ambiguous project/edit, or an edit with an active job, exits 2 with a question. Prints the job's uid (`--json` for agents) |
 | 2b | Ingest inputs, index references and fonts | `wf.py ingest <job>` (probe → `inventory.json` + contact sheets; flags VFR, rotation, HDR, low resolution, no audio, horizontal sources) · `wf.py refs --job <job>` · `wf.py fonts --project app1` |
 | 3 | Analyze references | `content-creator-video-viewer` skill (hook, structure, pacing, effects, sound design) |
@@ -330,8 +358,9 @@ use it) and a project (`--project` or the job's). `--job <job>` records the down
    never assumes creative or content decisions.
 3. AI agents never commit, push or merge: changes stay in the working tree for your review, and you
    commit.
-4. `in/` and the reference folders are read-only (never modified, moved or renamed); outputs are
-   versioned and never overwritten. Projects never share outputs, jobs or project assets.
+4. `in/` and the reference folders are read-only (never modified, moved or renamed), and so are
+   your files in `training/` (agents only append lessons to `LESSONS.md`); outputs are versioned and
+   never overwritten. Projects never share outputs, jobs or project assets.
 5. Vertical 9:16 on the 4K → 2K → 1080p ladder, never below 1080x1920.
 6. Only your own, licensed or generated assets; never invent resources or change what was said.
 7. The agent asks before installing anything.

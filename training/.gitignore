@@ -1,0 +1,4 @@
+# Only _shared/ is versioned; the training data of each project stays on this machine.
+/*
+!/.gitignore
+!/_shared/
