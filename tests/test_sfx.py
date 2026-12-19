@@ -107,3 +107,11 @@ def test_build_catalog_indexes_user_and_generated(tmp_path):
     assert by_file["hits/big_boom.mp3"]["origin"] == "user"
     assert by_file["hits/big_boom.mp3"]["tags"] == ["big", "boom", "hits"]
     assert by_file["hits/big_boom.mp3"]["duration"] == 1.25
+
+
+def test_calm_recipes_registered():
+    for name in ("sea_wash", "soft_swell"):
+        assert name in sfx.RECIPES
+        g = sfx.build_graph(name, duration=2.0, seed=3)
+        assert g.filter.endswith("[out]") and "[0:a]" in g.filter
+        assert g == sfx.build_graph(name, duration=2.0, seed=3)

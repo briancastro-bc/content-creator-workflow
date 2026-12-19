@@ -150,3 +150,9 @@ def test_evaluate_media_builds_all_checks():
             "true_peak", "duration"} <= ids
     skipped = qa.evaluate_media(None, CONFIG)
     assert qa.overall(skipped) == "incomplete"
+
+
+def test_watermark_guard_ignores_disabled_config_guard():
+    job = {"effective_config": {"watermark": {"allowed": False}}}
+    assert qa.watermark_findings({}, job) == []
+    assert qa.watermark_findings({}, {"effective_config": {"watermark": {"allowed": True}}})
