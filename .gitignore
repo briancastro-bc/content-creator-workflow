@@ -27,3 +27,6 @@ Thumbs.db
 
 # uv lockfile (tooling deps live in requirements.txt)
 uv.lock
+
+# Claude outputs
+Claude outputs
