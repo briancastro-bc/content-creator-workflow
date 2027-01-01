@@ -1,6 +1,6 @@
 """Create job(s): the working folder of one edit, under ``jobs/<project>/<YYYYMMDD>-<edit>-<uid>/``.
 
-    wf.py new ["<title>"] [--project P] [--edit E ...] [--each | --combine] [--variant V]
+    wf.py new ["<title>"] [--project P] [--edit E ...] [--each | --combine | --no-footage] [--variant V]
               [--again] [--inputs in/P/a.mp4 ...] [--json] [--niche datos-curiosos] [--preset random-facts]
               [--platforms reels,tiktok,shorts] [--duration 30-45]
               [--engine auto|ffmpeg|remotion|hyperframes] [--music none]
@@ -9,6 +9,8 @@ Project: --project → a path given in --inputs/--edit → the only project with
 job → otherwise exit 2 with a question for the user. Edits: every folder in/<P>/<edit>/ is one
 edit; loose media in in/<P>/ need --each (one edit per video) or --combine (one edit). Several
 pending edit folders → exit 2 with a question. --variant makes another edit of the same input.
+--no-footage creates the job of a video made from scratch (motion graphics, voice-over): it needs
+"<title>" and --project, and has no inputs.
 If the edit already has an active job (of any agent) → exit 2 with a question; --again creates one
 more anyway. The job snapshots the layered config (global < project < edit) and its sources.
 
@@ -94,12 +96,12 @@ def _q(qid: str, header: str, question: str, options: list[tuple[str, str]], *, 
     return q
 
 
-def initial_questions(brief: dict, font_files: list[str]) -> list[dict]:
-    """Questions for brief fields left undefined (pure)."""
+def initial_questions(brief: dict, font_files: list[str], footage: bool = True) -> list[dict]:
+    """Questions for brief fields left undefined (pure); without footage, none about editing a recording."""
     out: list[dict] = []
     if not brief.get("niche"):
         out.append(_q("niche", "Niche", "What niche is this video?", NICHES, free=True))
-    if not brief.get("preset"):
+    if footage and not brief.get("preset"):
         out.append(_q("preset", "Style", "Which editing style preset should be used?", PRESETS,
                       context="Presets of the content-creator-video-editor skill (captions, pacing)."))
     if not brief.get("duration"):
@@ -107,13 +109,15 @@ def initial_questions(brief: dict, font_files: list[str]) -> list[dict]:
     if not brief.get("platforms"):
         out.append(_q("platforms", "Platforms", "Where will it be published?", PLATFORMS, multi=True))
     if not brief.get("engine"):
-        out.append(_q("engine", "Engine", "Which render engine?", ENGINES, required=False))
+        engines = [e for e in ENGINES if footage or e[0] != "ffmpeg"]
+        out.append(_q("engine", "Engine", "Which render engine?", engines, required=False))
     if not brief.get("fonts") and font_files:
         options = [(name, "Font from fonts/") for name in font_files[:20]]
         options.append(("skill-default", "Fonts bundled with the editing skill"))
         out.append(_q("fonts", "Fonts", "Which font for captions and keywords?", options, multi=True))
     if not brief.get("music"):
-        out.append(_q("music", "Music", "What music source?", MUSIC, free=True))
+        music = [m for m in MUSIC if footage or m[0] != "original-audio"]
+        out.append(_q("music", "Music", "What music source?", music, free=True))
     return out
 
 
@@ -140,7 +144,7 @@ def create_job(title: str, brief: dict, *, inputs: list[str] | None = None, jobs
                config: dict | None = None, today: str | None = None, project: str | None = None,
                edit: str | None = None, variant: str | None = None, edit_dir: str | None = None,
                config_sources: list[str] | None = None, font_files: list[str] | None = None,
-               workspace: wc.Workspace | None = None) -> Path:
+               footage: bool = True, workspace: wc.Workspace | None = None) -> Path:
     """Create the job folder and its files; returns its path.
 
     With ``project`` the job goes to ``jobs/<project>/<YYYYMMDD>-<edit>-<uid>/``; without it the
@@ -158,10 +162,11 @@ def create_job(title: str, brief: dict, *, inputs: list[str] | None = None, jobs
     slug = (edit or wc.edit_id(title)) if project else wc.slugify(title)
     if font_files is None:
         font_files = [p.name for p in wc.list_media(fonts_dir or ws.dir("fonts"), FONT_EXTS, recursive=True)]
-    questions = initial_questions(full_brief, font_files)
+    questions = initial_questions(full_brief, font_files, footage)
     agent, created = wc.current_agent(), wc.now_iso()
     owner = {"id": agent.id, "provider": agent.provider, "claimed_at": created} if agent.id else None
-    brief_md = "\n".join(f"- {k}: {v if v is not None else '(pending question)'}" for k, v in full_brief.items())
+    brief_md = "\n".join(f"- {k}: {v if v is not None else '(pending question)'}" for k, v in full_brief.items()
+                         if footage or k != "preset" or v is not None)
     job_path, uid = wc.claim_job_dir(project, slug, day, ws, jobs_dir)
     try:
         job = {
@@ -240,7 +245,7 @@ def loose_ids(project: dict) -> dict[str, str]:
 
 def plan_units(project: dict, edits: list[str] | None = None, each: bool = False, combine: bool = False,
                inputs: list[str] | None = None, title: str | None = None, variant: str | None = None,
-               language: str | None = "es") -> list[Unit]:
+               language: str | None = "es", no_footage: bool = False) -> list[Unit]:
     """Pure: which edits to create for ``project`` (a ``projects.discover`` entry).
 
     Raises ``NeedsAnswers`` when the user must choose (loose inputs without --each/--combine,
@@ -248,6 +253,16 @@ def plan_units(project: dict, edits: list[str] | None = None, each: bool = False
     """
     if each and combine:
         raise wc.WorkflowError("--each and --combine are exclusive")
+    if no_footage:
+        if edits or inputs:
+            raise wc.WorkflowError("--no-footage makes a video from scratch: it takes no --edit or --inputs")
+        if not title:
+            raise wc.WorkflowError("--no-footage needs a title: it names the edit")
+        edit = wc.edit_id(title, variant)
+        if edit in {*(e["id"] for e in project["edits"]), *loose_ids(project).values()}:
+            raise wc.WorkflowError(f"'{edit}' is an edit with footage in in/{project['name']}/: give the video made "
+                                   "from scratch another title")
+        return [Unit(edit, [], title=title)]
     if inputs:
         folder = next((e for e in project["edits"] if _covers(e, inputs)), None)
         loose_id = loose_ids(project).get(inputs[0]) if len(inputs) == 1 and not title else None
@@ -285,7 +300,8 @@ def _default_units(project: dict, language: str | None) -> list[Unit]:
     if not questions and project["edits"]:
         questions.append(pj.edit_question(project["edits"], language))  # every edit has a job: variant?
     if not questions:
-        raise wc.WorkflowError(f"in/{project['name']}/ has no media: the user must add footage first")
+        raise wc.WorkflowError(f"in/{project['name']}/ has no media: the user must add footage first, or "
+                               "--no-footage makes a video from scratch")
     raise NeedsAnswers(questions)
 
 
@@ -301,6 +317,8 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
     split = p.add_mutually_exclusive_group()
     split.add_argument("--each", action="store_true", help="one edit per loose video in in/<project>/")
     split.add_argument("--combine", action="store_true", help="one edit with every loose input")
+    split.add_argument("--no-footage", action="store_true",
+                       help="a video made from scratch, without inputs (needs a title and --project)")
     p.add_argument("--variant", help="another edit of the same input: edit id becomes <edit>-<variant>")
     p.add_argument("--again", action="store_true",
                    help="the user wants one more job for an edit that already has an active one")
@@ -371,7 +389,8 @@ def _create_units(units: list[Unit], project: str, brief: dict, variant: str | N
         try:
             path = create_job(unit.title or unit.edit, brief, inputs=unit.inputs, config=config, project=project,
                               edit=unit.edit, variant=wc.slugify(variant) if variant else None,
-                              edit_dir=unit.edit_dir, config_sources=sources, font_files=fonts, workspace=ws)
+                              edit_dir=unit.edit_dir, config_sources=sources, font_files=fonts,
+                              footage=bool(unit.inputs), workspace=ws)
         except (OSError, wc.WorkflowError) as exc:
             done = ", ".join(c["ref"] for c in created) or "none"
             raise wc.WorkflowError(f"job for edit '{unit.edit}' not created: {exc}. Jobs created before the "
@@ -396,6 +415,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_locked(args: argparse.Namespace, ws: wc.Workspace) -> int:
+    if args.no_footage and not args.project:
+        raise wc.WorkflowError("--no-footage needs --project: without inputs nothing tells which project it is")
     language = wc.load_effective_config(workspace=ws)[0].get("language", "es")
     data = pj.discover(ws)
     inputs = _rel_inputs(args.inputs, ws) if args.inputs else None
@@ -410,7 +431,8 @@ def _run_locked(args: argparse.Namespace, ws: wc.Workspace) -> int:
                     "Ask the user, then rerun with --project <name>.")
     project = data["projects"][det.project]
     try:
-        units = plan_units(project, args.edit, args.each, args.combine, inputs, args.title, args.variant, language)
+        units = plan_units(project, args.edit, args.each, args.combine, inputs, args.title, args.variant, language,
+                           args.no_footage)
     except NeedsAnswers as exc:
         return _ask(exc.questions, args.json,
                     "Ask the user, then rerun with --edit <id> (repeatable) and/or --each | --combine.")

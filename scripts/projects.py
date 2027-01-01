@@ -228,6 +228,11 @@ def active_jobs(project: dict, edit: str, file: str | None = None, variant: str 
             and (j["edit"] == edit or (file and j["inputs"] == [file] and j["variant"] == variant))]
 
 
+def edits_footage_of(job: dict, edit: str) -> bool:
+    """Whether ``job`` (a summary) works on the footage of ``edit``, as that edit or as a variant of it."""
+    return bool(job["inputs"]) and (job["edit"] == edit or (job["edit"] or "").startswith(f"{edit}-"))
+
+
 def existing_job_question(edit: str, jobs: list[dict], language: str | None = "es") -> dict:
     t = _text(language)
     described = "; ".join(f"{j['ref']} ({j['agent'] or t['no_owner']}, {j['status']})" for j in jobs)
@@ -255,8 +260,7 @@ def format_discovery(data: dict) -> str:
         lines.append(f"\n{name}  [{', '.join(p['categories'])}]"
                      + (f"  override: {p['config']}" if p["config"] else ""))
         for e in p["edits"]:
-            used = sum(1 for j in p["jobs"] if j.get("edit") == e["id"]
-                       or (j.get("edit") or "").startswith(e["id"] + "-"))
+            used = sum(edits_footage_of(j, e["id"]) for j in p["jobs"])
             lines.append(f"  edit {e['id']}: {len(e['inputs'])} input(s), {used} job(s)"
                          + (f", override {e['config']}" if e["config"] else ""))
         if p["loose_inputs"]:

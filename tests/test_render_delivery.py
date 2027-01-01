@@ -129,6 +129,28 @@ def test_ladder_picks_highest_rung_that_renders(tmp_path):
     assert target["name"] == "4k" and len(attempts) == 1 and attempts[0]["ok"]
 
 
+def test_template_gets_the_hyperframes_preset_of_every_rung():
+    targets = [*render.plan_targets(CONFIG), *render.plan_targets(CONFIG, preview=True)]
+    template = "hyperframes render --resolution {resolution} --output {output}"
+    asked = [render.build_engine_cmd("hyperframes", t, Path("o.mp4"), template=template)[3] for t in targets]
+    assert asked == ["portrait-4k", "portrait-1440p", "portrait", "portrait"]
+
+
+def test_preview_may_come_bigger_than_asked_in_the_same_shape(tmp_path):
+    def accepted(target, width, height):
+        env = FakeEnv()
+        env.prober = lambda path: {"width": width, "height": height, "duration": 3.0}
+        out = tmp_path / "clip_any.mp4"
+        return render.attempt_rung(target, ["engine", str(out)], out, env, CONFIG)["ok"]
+
+    preview = render.plan_targets(CONFIG, preview=True)[0]  # 540x960; HyperFrames renders at 1080x1920
+    assert accepted(preview, 540, 960) and accepted(preview, 1080, 1920)
+    assert accepted({**preview, "width": 480, "height": 854}, 1080, 1920)  # 9:16 rounded to even numbers
+    assert not accepted(preview, 270, 480) and not accepted(preview, 1080, 1080)
+    full_hd = render.plan_targets(CONFIG, max_rung="1080p")[0]
+    assert accepted(full_hd, 1080, 1920) and not accepted(full_hd, 2160, 3840)  # a final render stays exact
+
+
 def test_ladder_steps_down_on_failure_timeout_and_wrong_size(tmp_path):
     env = FakeEnv(fail={"4k"})
     target, attempts = _run(env, tmp_path)

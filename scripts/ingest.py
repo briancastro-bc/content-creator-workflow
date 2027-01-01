@@ -88,8 +88,9 @@ def run(args: argparse.Namespace) -> int:
 
 def _ingest(job_path: Path, job: dict) -> int:
     if not job.get("inputs"):
-        raise wc.WorkflowError("job has no inputs: the user adds footage to in/<project>/ and the job "
-                               "is recreated (wf.py new), or job.json 'inputs' is edited")
+        raise wc.WorkflowError("job has no inputs. A video made from scratch (new --no-footage) skips this step; "
+                               "otherwise the user adds footage to in/<project>/ and the job is recreated "
+                               "(wf.py new), or job.json 'inputs' is edited")
     if not wc.find_ffprobe() and not wc.find_ffmpeg():
         wc.warn(f"ffprobe/ffmpeg not available: probe skipped. {wc.FFMPEG_HINT}")
     config, sources, warnings = wc.job_config(job)

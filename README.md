@@ -45,7 +45,8 @@ highest feasible rung of the resolution ladder.
 | `frame-references/<project>/` · `_shared/` | Reference images (look, layout, typography). `index.json` from `wf.py refs`. |
 | `fonts/<project>/` · `_shared/` | Your fonts for captions and keywords. `fonts.json` from `wf.py fonts`. |
 | `sfx/<project>/` · `_shared/` | Your sound effects; `generated/` inside them holds synthesized ones; `catalog.json` indexes them. |
-| `training/<project>/` · `_shared/` | What the agents learn from you: `LESSONS.md` (your corrections) plus any document or resource you add. Only `_shared/` is versioned in git. |
+| `training/<project>/` · `_shared/` | What the agents learn from you: `LESSONS.md` (your corrections) plus any document or resource you add. `negocio/` inside a project is its business space. Only `_shared/` is versioned in git. |
+| `templates/business/` | Files that every new business space starts from. |
 | `jobs/<project>/<YYYYMMDD>-<edit>-<uid>/` | Working folder of one edit: `job.json` (uid, owner agent, project, edit, brief, inputs, effective config + its sources, history), `questions.json`, `answers.json`, `inventory.json`, `references.json`, `edit.json`, `notes.md`, `work/`, `renders/`, `assets/`. |
 | `.wf/locks/` | Locks that keep parallel agents apart. Created on demand, git-ignored; nothing to edit. |
 | `odd/tasks/` | Feature/task documents of the workflow's own development. |
@@ -115,9 +116,38 @@ python3 scripts/wf.py training --shared \
 - **Conflicts.** Every `LESSONS.md` applies: the project wins over `_shared/`, and a newer lesson over an
   older one. Other files follow the lookup chain, compared by their path inside the folder.
 - **Your files.** Put guides, examples or any other resource in `training/<project>/` or
-  `training/_shared/`; agents never modify them. Edit or delete lessons by hand whenever you want.
+  `training/_shared/`; agents never modify them, except the business space below. Edit or delete lessons
+  by hand whenever you want.
 - **Git.** Only `training/_shared/` is versioned, with everything you put in it (mind large files and
   private data). The training data of each project stays on your machine.
+
+### Business space
+
+A business or product that publishes its own videos can keep what all of them must respect in
+`training/<project>/negocio/`: brand, voice, audience and offer, motion, sound, script template, pieces
+to reuse and results. Agents read it with the rest of the training data, and git never shares it.
+
+```bash
+python3 scripts/wf.py business --project salon --create    # adds the files it lacks (and the project, if new)
+python3 scripts/wf.py business --project salon             # which sections are still to define
+python3 scripts/wf.py business --project salon \
+    --add piezas "Cierre con el logo" "jobs/salon/…/cierre.mjs" "Se copia y se cambia la frase" "Promo"   # one more row
+python3 scripts/wf.py new "Cancelaron a última hora" --project salon --no-footage   # a video made from scratch
+```
+
+- **Filling it in.** What is still to define is marked `(por definir)`. Write it yourself, or give the agent
+  your website, posts or brand manual and correct what it proposes; it writes only what you said or approved.
+- **Scripts.** In the table of `guion.md` every scene closes the question that the previous one left and
+  opens another, so something stays open until the call to action. Each phrase also says how it has to
+  sound: the problem and the solution do not share a tone.
+- **Order of a video made from scratch.** Script → voice → picture, text and effects on the times of that
+  voice → preview → final render.
+- **Pieces.** `piezas.md` says where the things that repeat are (logo ending, character, product screen,
+  music), so the next video starts from them.
+- **Results.** `resultados.md` keeps the numbers of each published video. Agents add rows to both files with
+  `--add`, so several of them can finish at the same time.
+- **Templates.** The files are copied from `templates/business/`, in Spanish; for another `language` the agent
+  translates them. Changing a template does not change the spaces that already exist.
 
 ### Layered configuration
 
@@ -232,7 +262,8 @@ All commands are `python3 scripts/wf.py <command>`; add `--help` to any of them.
 | 0 | Check the machine | `wf.py doctor` |
 | 1 | Find the project and its edits | `wf.py projects` |
 | 1b | Read the lessons and training resources | `wf.py training --project app1` |
-| 2 | New job(s) with the brief | `wf.py new ["<title>"] [--project app1] [--edit promo ...] [--each\|--combine] [--variant B] [--again] [--inputs in/app1/a.mp4 ...] [--niche ...] [--preset ...] [--platforms reels,tiktok,shorts] [--duration 30-45] [--engine auto\|ffmpeg\|remotion\|hyperframes] [--music none]` — undefined brief fields become questions; an ambiguous project/edit, or an edit with an active job, exits 2 with a question. Prints the job's uid (`--json` for agents) |
+| 1c | For a business: check its space | `wf.py business --project app1` |
+| 2 | New job(s) with the brief | `wf.py new ["<title>"] [--project app1] [--edit promo ...] [--each\|--combine\|--no-footage] [--variant B] [--again] [--inputs in/app1/a.mp4 ...] [--niche ...] [--preset ...] [--platforms reels,tiktok,shorts] [--duration 30-45] [--engine auto\|ffmpeg\|remotion\|hyperframes] [--music none]` — undefined brief fields become questions; an ambiguous project/edit, or an edit with an active job, exits 2 with a question. Prints the job's uid (`--json` for agents) |
 | 2b | Ingest inputs, index references and fonts | `wf.py ingest <job>` (probe → `inventory.json` + contact sheets; flags VFR, rotation, HDR, low resolution, no audio, horizontal sources) · `wf.py refs --job <job>` · `wf.py fonts --project app1` |
 | 3 | Analyze references | `content-creator-video-viewer` skill (hook, structure, pacing, effects, sound design) |
 | 4 | Resolve doubts | Interactive session answered by you: the agent's native question UI, or `wf.py questions <job>` in a terminal |
@@ -281,7 +312,13 @@ All commands are `python3 scripts/wf.py <command>`; add `--help` to any of them.
 | `hyperframes` | your `--cmd` template (the HyperFrames render command from its skill) | HTML-to-video motion graphics, titles, charts, ~450 registry blocks |
 | `custom` | your `--cmd` template | Anything else |
 
-`--cmd` templates accept `{width} {height} {fps} {output} {scale}`. `--dry-run` prints the plan.
+`--cmd` templates accept `{width} {height} {fps} {output} {scale} {resolution}`. `--dry-run` prints the plan.
+
+**Size and loudness with HyperFrames.** It renders at the size of its composition unless `--cmd` asks for
+another: put `--resolution {resolution}` inside it, and one command goes down the ladder with text and
+drawings in real 4K, 2K or 1080p (`--cmd "npx hyperframes render . --resolution {resolution} --fps {fps}
+--output {output}"`). A preview comes at 1080x1920 and is scaled down for you. Only `ffmpeg-skill`
+normalizes the loudness: with the other engines, mix to −14 LUFS yourself.
 
 **Remotion vs HyperFrames vs both.** Use **HyperFrames** by default for motion graphics, titles,
 charts and named effects (its registry covers glitch, CRT, grain, kinetic type, transitions). Use
@@ -359,8 +396,9 @@ use it) and a project (`--project` or the job's). `--job <job>` records the down
 3. AI agents never commit, push or merge: changes stay in the working tree for your review, and you
    commit.
 4. `in/` and the reference folders are read-only (never modified, moved or renamed), and so are
-   your files in `training/` (agents only append lessons to `LESSONS.md`); outputs are versioned and
-   never overwritten. Projects never share outputs, jobs or project assets.
+   your files in `training/` (agents only append lessons to `LESSONS.md` and fill in the business space
+   with what you approve); outputs are versioned and never overwritten. Projects never share outputs, jobs
+   or project assets.
 5. Vertical 9:16 on the 4K → 2K → 1080p ladder, never below 1080x1920.
 6. Only your own, licensed or generated assets; never invent resources or change what was said.
 7. The agent asks before installing anything.

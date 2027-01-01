@@ -2,7 +2,7 @@
 
     wf.py render <job> --engine ffmpeg-skill|remotion|hyperframes|custom
                  [--edit jobs/<job>/edit.json] [--composition ID] [--project-dir DIR]
-                 [--cmd "template with {width} {height} {fps} {output} {scale}"]
+                 [--cmd "template with {width} {height} {fps} {output} {scale} {resolution}"]
                  [--preview] [--max-rung 4k] [--min-rung 1080p] [--dry-run]
 
 For each rung (highest first): check free disk, build the engine command, run it with a
@@ -10,7 +10,8 @@ timeout, verify the output exists and has the rung's dimensions; on failure log 
 in job.json and step down. The first success is delivery-encoded into
 ``out/<project>/<edit>/<edit>_vNN_<W>x<H>.mp4`` (versioned, never overwritten; legacy jobs
 without a project keep ``out/<job>/<slug>_vNN_…``). ``--preview`` renders once at the config
-preview size into ``…/<edit>_vNN_preview.mp4``. The config is the job's effective config
+preview size into ``…/<edit>_vNN_preview.mp4``; a bigger one in the same shape, as HyperFrames gives,
+is scaled down to it. The config is the job's effective config
 (global < project < edit), recomputed at render time; its sources are recorded in job.json.
 Only the owner of the job renders it, one operation at a time (exit 3 otherwise), and at most
 ``parallel.max_renders`` (global config) renders run in the workspace: the others queue. The encode
@@ -23,7 +24,9 @@ fonts/<project>/, fonts/_shared/, loose fonts/*) flattened into ``jobs/<P>/<job>
 Engines:
   ffmpeg-skill  content-creator-video-editor ``render.py`` on a per-rung copy of edit.json
   remotion      ``npx remotion render <composition> <output> --scale <width/1080>``
-  hyperframes   ``--cmd`` template (e.g. the HyperFrames render command of the skill)
+  hyperframes   ``--cmd`` template: the HyperFrames render command of the skill with ``--resolution
+                {resolution}``, which is the preset of each rung (without it every rung comes at the
+                size of the composition and the ladder rejects the bigger ones)
   custom        ``--cmd`` template
 """
 
@@ -48,6 +51,8 @@ import wf_common as wc
 
 ENGINES = ["ffmpeg-skill", "remotion", "hyperframes", "custom"]
 PATH_KEYS_LIST = ("overlays", "sfx")  # lists of {"file": ...}
+PRESETS = {2160: "portrait-4k", 1440: "portrait-1440p"}  # ``--resolution`` of HyperFrames by width, else "portrait"
+CMD_HINT = "... {width} {height} {fps} {output} {scale} {resolution}"
 
 
 # ------------------------------------------------------------------- pure planning
@@ -85,9 +90,9 @@ def build_engine_cmd(engine: str, target: dict, output: Path, *, edit_copy: Path
                 "--scale", scale]
     if engine in ("hyperframes", "custom"):
         if not template:
-            raise wc.WorkflowError(f"{engine} needs --cmd \"... {{width}} {{height}} {{fps}} {{output}} {{scale}}\"")
+            raise wc.WorkflowError(f"{engine} needs --cmd \"{CMD_HINT}\"")
         values = {"width": target["width"], "height": target["height"], "fps": target["fps"],
-                  "output": str(output), "scale": scale}
+                  "output": str(output), "scale": scale, "resolution": PRESETS.get(target["width"], "portrait")}
         try:
             return [token.format(**values) for token in shlex.split(template)]
         except (KeyError, IndexError, ValueError) as exc:
@@ -155,6 +160,14 @@ class RenderEnv:
         return wc.disk_free_gb(path)
 
 
+def _right_size(info: dict, target: dict) -> bool:
+    """The size of the target; a preview may be bigger in the same shape, the delivery encode scales it."""
+    width, height = info.get("width") or 0, info.get("height") or 0
+    if target["preview"] and height and width > target["width"]:
+        return abs(width / height - target["width"] / target["height"]) < 0.005  # 480x854 is 9:16 too
+    return (width, height) == (target["width"], target["height"])
+
+
 def attempt_rung(target: dict, cmd: list[str], output: Path, env: Any, config: dict,
                  cwd: Path | None = None) -> dict:
     """Run one rung and verify it; never raises for render failures (returns ok=False)."""
@@ -187,7 +200,7 @@ def attempt_rung(target: dict, cmd: list[str], output: Path, env: Any, config: d
     if info is None:
         result.update(ok=True, reason="dimensions not verified (ffprobe/ffmpeg missing)")
         return result
-    if (info.get("width"), info.get("height")) != (target["width"], target["height"]):
+    if not _right_size(info, target):
         result["reason"] = f"dimension mismatch: got {info.get('width')}x{info.get('height')}"
         return result
     result.update(ok=True, verified=True, info=info)
@@ -233,7 +246,7 @@ class _Plan:
     def __init__(self, args: argparse.Namespace, job_path: Path, job: dict, config: dict) -> None:
         self.args, self.job_path, self.job, self.config = args, job_path, job, config
         if args.engine in ("hyperframes", "custom") and not args.template:
-            raise wc.WorkflowError(f"{args.engine} needs --cmd \"... {{width}} {{height}} {{fps}} {{output}} {{scale}}\"")
+            raise wc.WorkflowError(f"{args.engine} needs --cmd \"{CMD_HINT}\"")
         if args.engine == "remotion" and not args.composition:
             raise wc.WorkflowError("remotion needs --composition <ID>")
         self.edit_path = (args.edit or job_path / "edit.json").resolve()

@@ -24,7 +24,7 @@ def job_status(job: dict, ref: str, running: dict | None = None) -> dict:
     delivered = next((h for h in reversed(history) if h.get("event") == "delivered"), {})
     qa = next((h for h in reversed(history) if h.get("event") == "qa"), {})
     return {"ref": ref, "uid": job.get("uid"), "agent": wc.job_owner(job), "running": running,
-            "edit": job.get("edit"), "status": job.get("status"),
+            "edit": job.get("edit"), "inputs": len(job.get("inputs") or []), "status": job.get("status"),
             "deliverable": delivered.get("file"), "rung": delivered.get("rung"), "qa": qa.get("status")}
 
 
@@ -62,12 +62,10 @@ def format_status(data: dict) -> str:
         lines.append(f"{name}" + (f"  (override {p['config']})" if p["config"] else ""))
         for e in p["edits"]:
             lines.append(f"  edit {e['id']} ({e['inputs']} input(s))")
-            lines += [_job_line(j) for j in p["jobs"]
-                      if j["edit"] == e["id"] or (j["edit"] or "").startswith(e["id"] + "-")]
-        others = [j for j in p["jobs"] if not any(j["edit"] == e["id"] or (j["edit"] or "").startswith(e["id"] + "-")
-                                                  for e in p["edits"])]
+            lines += [_job_line(j) for j in p["jobs"] if pj.edits_footage_of(j, e["id"])]
+        others = [j for j in p["jobs"] if not any(pj.edits_footage_of(j, e["id"]) for e in p["edits"])]
         if others:
-            lines.append("  other jobs (loose inputs)")
+            lines.append("  other jobs (loose inputs or no footage)")
             lines += [_job_line(j) for j in others]
         if p["pending_inputs"]:
             lines.append(f"  pending inputs without a job: {p['pending_inputs']}")
