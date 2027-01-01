@@ -8,8 +8,8 @@
 
 Lessons are appended to ``training/<P>/LESSONS.md`` or ``training/_shared/LESSONS.md``. Record only
 what the user said; omit ``--wrong`` when they did not say it. Every LESSONS.md of the chain
-applies: the project's wins over the shared one, and a newer lesson over an older one. Nothing else
-in ``training/`` is ever written.
+applies: the project's wins over the shared one, and a newer lesson over an older one. This command
+writes nothing else in ``training/``.
 """
 
 from __future__ import annotations

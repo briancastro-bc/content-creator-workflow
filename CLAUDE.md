@@ -7,7 +7,8 @@
 
 Edit the user's videos into vertical short-form deliverables (Instagram Reels, TikTok, YouTube
 Shorts) for any niche — motion graphics, random facts (*datos curiosos*), vlogs, marketing,
-education, product/UGC, podcasts — in an ordered, reproducible way.
+education, product/UGC, podcasts — in an ordered, reproducible way. A business or product can also keep
+its brand, voice and offer here and get videos made from scratch, without footage.
 
 ```text
 doctor → projects (establish the project) → training (read the lessons) → new job(s) (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
@@ -38,9 +39,9 @@ The CLI is `python3 scripts/wf.py <command>`; `--help` on any command is authori
    human review: **the user reviews and commits**.
 4. **Inputs are read-only.** Never modify, move, rename or delete anything in `in/`,
    `video-references/`, `frame-references/`, `fonts/`, `training/` or user files in `sfx/` — including
-   the project and edit folders themselves. Only exception: lessons appended with
-   `wf.py training --add` (Section 3, Training). Work only in **your own** `jobs/<project>/<job>/`. Outputs in
-   `out/` are versioned (`_vNN_`) and never overwritten.
+   the project and edit folders themselves. Only exceptions: lessons appended with
+   `wf.py training --add` and the business space (Section 3). Work only in **your own**
+   `jobs/<project>/<job>/`. Outputs in `out/` are versioned (`_vNN_`) and never overwritten.
 5. **Format.** Deliver 9:16 on the resolution ladder 2160x3840 → 1440x2560 → 1080x1920. Never
    deliver below 1080x1920.
 6. **Honest assets and content.** Use only user-provided, licensed or generated assets; never invent
@@ -109,7 +110,40 @@ every project; `training/<p>/` is optional and applies to that project only.
   resources; if the correction is ambiguous, ask first (rule 2). Text in `_shared/` is committed to
   git: no project names, personal data or secrets there.
 - **Never write in `training/` by hand.** Use `--add`, which is safe with parallel agents. When the
-  user changes their mind, add the new lesson; the user edits or deletes old ones.
+  user changes their mind, add the new lesson; the user edits or deletes old ones. The business space
+  is the only exception.
+
+### Business space
+
+A business or product that publishes its own videos has a space in `training/<p>/negocio/`: brand
+(`marca.md`), voice (`voz.md`), audience and offer (`publico-y-oferta.md`), motion (`movimiento.md`),
+sound (`sonidos.md`), scripts (`guion.md`), pieces to reuse (`piezas.md`) and results
+(`resultados.md`). `wf.py training --project <p>` lists these files: read the ones that apply before
+writing a script or designing anything. They win over the principles of Section 5, never over the rules
+of Section 2; a lesson wins over them.
+
+- **Create it** when the user wants videos for a business:
+  `python3 scripts/wf.py business --project <p> --create`. It never changes an existing file. The files
+  are in Spanish: for another `language`, translate them and keep the mark `(por definir)`.
+- **Fill it in with the user.** `python3 scripts/wf.py business --project <p>` names the sections still
+  marked `(por definir)`. Read first what the business already has (website, posts, brand manual) and
+  propose from it; ask about the rest (rule 2), starting with what the next video needs. Write only what
+  the user said or approved, and tell them what you changed. Read the file again right before writing in
+  it, and change only your section: another agent may have been there.
+- **Videos made from scratch** have no footage: `new "<title>" --project <p> --no-footage`, and no
+  `ingest`. Keep this order, because each step sets the times of the next one:
+  1. **Script.** Copy the template of `guion.md` into your job. Every scene closes the question that the
+     previous one left and opens another; the last one answers the hook. The user approves it.
+  2. **Voice.** Say each phrase with the feeling that `voz.md` gives to its part of the story, and
+     transcribe every take on its own before using it.
+  3. **Picture, text and effects**, placed on the times measured in the chosen takes. Look in `piezas.md`
+     before building something that repeats: copy the piece into your job and leave the original as it is.
+  4. **Preview with sound**, then the final render once the user approves it. With HyperFrames put
+     `--resolution {resolution}` inside `--cmd`, so that every rung comes at its own size. Only
+     `ffmpeg-skill` normalizes the loudness: mix to the target of the config yourself, or `qa` fails.
+- **After the approval**, add a row to `piezas.md` for every piece worth repeating, and to
+  `resultados.md` when the user gives you the numbers of a published video:
+  `wf.py business --project <p> --add piezas "<piece>" "<where it is>" "<how it is used>" "<video>"`.
 
 ## 4. Parallel agents
 
@@ -135,7 +169,7 @@ Several agents, also of the same provider, work in this one working tree at the 
   (e.g. `approved_overlays`), only in your own job and never while one of its commands is running.
 - **Shared files are off limits during an edit job**: `scripts/`, the global config, `AGENTS.md`,
   `_shared/` assets. Need a change there? Ask the user. (Lessons recorded with `wf.py training --add`
-  are allowed.)
+  and the business space of your project are allowed.)
 - **Never run `git stash`, `checkout`, `switch`, `reset`, `restore` or `clean`**: the working tree
   holds the uncommitted work of every agent.
 - **Render queue.** At most `parallel.max_renders` (global config, 2 by default) renders run at once;
@@ -209,7 +243,8 @@ Several agents, also of the same provider, work in this one working tree at the 
 | You split work between sub-agents | One job per sub-agent, each with its own `--agent <id>` |
 | Script made with `content-creator-script-writer` + recording | Editor skill follows the script's scenes, keywords, SFX and motion-graphics notes |
 | Only an idea, no footage | `content-creator-script-writer`; ask whether to record or go fully animated |
-| No footage / fully animated (motion graphics) | `hyperframes` (+ `hyperframes-registry`) or Remotion; render with `--engine hyperframes` / `remotion` |
+| No footage / fully animated (motion graphics) | `new "<title>" --project <p> --no-footage` → `hyperframes` (+ `hyperframes-registry`) or Remotion; render with `--engine hyperframes` / `remotion` |
+| Videos for a business or brand | Section 3, Business space: `business --project <p>`, ask about what is still to define, then `new` |
 | Reference video to imitate or learn from | `wf.py refs --job <job>` + `content-creator-video-viewer`; to rebuild it, `reverse-any-video` |
 | Named visual (glitch, CRT, grain, chart, kinetic type) | `hyperframes-registry` before building anything by hand |
 | Music, SFX, voice-over, colour grade | `media-use` + `wf.py sfx` |
@@ -230,7 +265,7 @@ python3 scripts/wf.py whoami [--json]                      # your agent id and y
 python3 scripts/wf.py claim <p>/<job> [--take-over]        # own a job without owner, reopen a closed one (--take-over: the user confirmed)
 python3 scripts/wf.py release <p>/<job> [--done]           # hand a job off; --done = user accepted it, close it
 python3 scripts/wf.py --agent <id> <command> ...           # explicit identity (sub-agents: always)
-python3 scripts/wf.py new ["<title>"] [--project <p>] [--edit <edit> ...] [--each | --combine] \
+python3 scripts/wf.py new ["<title>"] [--project <p>] [--edit <edit> ...] [--each | --combine | --no-footage] \
     [--variant <name>] [--again] [--inputs in/<p>/a.mp4 ...] [--json] [--niche datos-curiosos] \
     [--preset random-facts] [--platforms reels,tiktok,shorts] [--duration 30-45] \
     [--engine auto|ffmpeg|remotion|hyperframes] [--music none]   # exit 2 = ask the user
@@ -238,6 +273,8 @@ python3 scripts/wf.py ingest <p>/<job>                     # inventory.json + co
 python3 scripts/wf.py refs [--project <p>] [--job <p>/<job>]   # index video-/frame-references chain
 python3 scripts/wf.py training [--project <p> | --job <p>/<job>] [--json]   # lessons + resources to read
 python3 scripts/wf.py training --job <p>/<job> --add "<rule>" --said "<user's words>" [--wrong "<what failed>"] [--shared]
+python3 scripts/wf.py business --project <p> [--create] [--json]   # brand, voice, offer…: what is still to define
+python3 scripts/wf.py business --project <p> --add piezas|resultados "<cell>" ...   # one more row
 python3 scripts/wf.py fonts [--project <p>] [--css <file>] [--flat <dir>]
 python3 scripts/wf.py questions <p>/<job> [--list | --json | --add q.json | --answer id=value]
 python3 scripts/wf.py sfx --list | --name whoosh [--project <p>] [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3] | --all | --catalog [--project <p>]
@@ -245,7 +282,7 @@ python3 scripts/wf.py fetch <url> [--project <p>] [--to references|in] [--job <p
 python3 scripts/wf.py render <p>/<job> --engine ffmpeg-skill [--preview] [--dry-run]
 python3 scripts/wf.py render <p>/<job> --engine remotion --composition <ID> --project-dir <dir>
 python3 scripts/wf.py render <p>/<job> --engine hyperframes|custom --project-dir <dir> \
-    --cmd "<render command with {width} {height} {fps} {output} {scale}>"
+    --cmd "<render command with {width} {height} {fps} {output} {scale} {resolution}>"
 python3 scripts/wf.py render <p>/<job> --engine <engine> [--max-rung 2k] [--min-rung 1080p]
 python3 scripts/wf.py qa out/<p>/<edit>/<file>.mp4 --job <p>/<job> [--expect 4k|2k|1080p]
 python3 scripts/wf.py --root <workspace> <command> ...     # another workspace (or WF_ROOT=<dir>)
@@ -264,8 +301,9 @@ uv run --with pytest pytest -q                             # tests
 - [ ] `captions.srt` and the plan document delivered (in the user's language).
 - [ ] Pending manual steps listed (e.g. effects done by hand in CapCut / DaVinci).
 - [ ] Every correction the user made is recorded in `training/` and was reported to them.
-- [ ] Only your own job was changed; `wf.py release <job>` run if another agent continues it, or
-      `wf.py release <job> --done` once the user accepted the deliverable.
+- [ ] Only your own job was changed (and the business space, with what the user approved);
+      `wf.py release <job>` run if another agent continues it, or `wf.py release <job> --done` once the
+      user accepted the deliverable.
 - [ ] Changes left in the working tree for human review — **no commit**.
 
 ## 9. Maintenance

@@ -121,7 +121,7 @@ def test_status_lists_projects_edits_jobs_and_last_results(two_projects, capsys)
     assert list(data["projects"]) == ["app1"]
     (summary,) = data["projects"]["app1"]["jobs"]
     assert summary == {"ref": "app1/20261217-promo", "uid": None, "agent": None, "running": None,
-                       "edit": "promo", "status": "qa_pass",
+                       "edit": "promo", "inputs": 1, "status": "qa_pass",
                        "deliverable": "out/app1/promo/promo_v01_1440x2560.mp4", "rung": "2k", "qa": "pass"}
     assert wf.main(["status"]) == 0
     text = capsys.readouterr().out

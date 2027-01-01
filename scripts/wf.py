@@ -35,8 +35,8 @@ import identity  # noqa: E402
 import wf_common as wc  # noqa: E402
 
 # Module per subcommand, in the order they appear in --help.
-MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "training", "fetch", "render", "qa",
-           "sync_agents"]
+MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "training", "business",
+           "fetch", "render", "qa", "sync_agents"]
 
 
 def build_parser() -> argparse.ArgumentParser:
