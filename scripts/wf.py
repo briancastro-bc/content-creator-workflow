@@ -5,7 +5,7 @@
     python scripts/wf.py <command> --help
 
 Typical flow:
-    doctor → projects → new → ingest → questions → (edit with the skills) → render → qa → status
+    doctor → projects → new → ingest → questions → (edit with the skills) → scene → render → qa → status
 
 Several agents can work in parallel: each one has an identity (`whoami`, `--agent ID`) and owns its
 jobs; commands on somebody else's job, or on a closed one, are refused (exit 3). `claim` / `release`
@@ -35,8 +35,8 @@ import identity  # noqa: E402
 import wf_common as wc  # noqa: E402
 
 # Module per subcommand, in the order they appear in --help.
-MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "training", "fetch", "render", "qa",
-           "sync_agents"]
+MODULES = ["doctor", "projects", "status", "agents", "new_job", "ingest", "questions", "sfx", "fonts", "refs", "training",
+           "fetch", "scene", "render", "qa", "sync_agents"]
 
 
 def build_parser() -> argparse.ArgumentParser:

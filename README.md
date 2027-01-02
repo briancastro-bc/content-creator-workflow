@@ -238,9 +238,10 @@ All commands are `python3 scripts/wf.py <command>`; add `--help` to any of them.
 | 4 | Resolve doubts | Interactive session answered by you: the agent's native question UI, or `wf.py questions <job>` in a terminal |
 | 5 | Plan the edit | `content-creator-video-editor` presets (`random-facts`, `educational-tech`, `storytelling-lifestyle`, `product-ugc`, `entertainment`, `podcast`) → `jobs/<job>/edit.json` + plan document, timings referenced to words |
 | 6 | Assets | Captions with the project's fonts (`render --engine ffmpeg-skill` flattens them into `jobs/<P>/<job>/work/fonts/` for libass; `wf.py fonts --project P --css <file>` for Remotion/HyperFrames); SFX from the project chain or `wf.py sfx --project P`; motion graphics with Remotion and/or HyperFrames |
+| 6b | Check a film made in HyperFrames before rendering it | `wf.py scene <job> --project-dir <dir>` |
 | 7 | Preview + your approval | `wf.py render <job> --engine <engine> --preview` |
 | 8 | Final render on the ladder | `wf.py render <job> --engine ffmpeg-skill\|remotion\|hyperframes\|custom` |
-| 9 | QA | `wf.py qa out/<project>/<edit>/<file>.mp4 --job <project>/<job> [--expect 4k\|2k\|1080p]` |
+| 9 | QA | `wf.py qa out/<project>/<edit>/<file>.mp4 --job <project>/<job> [--expect 4k\|2k\|1080p] [--project-dir <dir>]` |
 | 10 | Deliver + human review | `wf.py status --project P`; video path, plan, `captions.srt`, pending manual steps. You review and commit. |
 
 ## Output specification
@@ -323,9 +324,61 @@ python3 scripts/wf.py sfx --all            # into sfx/_shared/generated/
 
 New recipes go in `scripts/sfx.py` as pure functions `(duration, pitch, seed) -> SfxGraph`, with a test.
 
+## Checks of a HyperFrames film
+
+A film made from scratch in HyperFrames is a project, and its own `hyperframes check` finds most layout problems.
+Two more commands cover what that one does not see, and the render itself.
+
+```bash
+python3 scripts/wf.py scene k7m2xq --project-dir jobs/app1/<job>/film     # before rendering: under a minute
+python3 scripts/wf.py qa out/app1/promo/promo_v01_1080x1920.mp4 --job k7m2xq --project-dir jobs/app1/<job>/film
+```
+
+Both work on a copy: the project is never changed. They need Node.js and ffmpeg, and start HyperFrames as its skill
+does (or the CLI named by `HYPERFRAMES_CLI_ENTRY`). The exit codes are the ones of `qa`.
+
+**Before the render**, once `hyperframes check` passes, `wf.py scene` walks the page every tenth of a second and listens
+to its mix. A page with errors cannot be checked (exit 2). It fails when:
+
+| Check | What is wrong |
+| --- | --- |
+| `covered_text` | A drawing (SVG) covers a word of a title or a caption during a third of its time or more, or fills the frame and nobody sees the text |
+| `repeated_id` | Several elements have the same id, and the film uses it in a way that only reaches the first one: `getElementById`, `querySelector`, `url(#id)`, `href="#id"` |
+| `voice_level` | The voice is less than 5 dB over everything else, on average of 2 seconds or of a short phrase: words are lost. Or one of its clips says nothing, or is 15 dB under another one |
+| `voice_cut` | A voice clip, or the film, stops in the middle of what it says, or splits a word between two clips |
+| `voice_overlap` | Two voices speak at the same time |
+| `loudness_integrated`, `true_peak` | The mix is off the target of the config. It says by how much to multiply the volumes |
+
+- **A warning** does not stop the render. It asks somebody to listen to a moment (a word that the music almost covers, a
+  phrase of a recording that the film never plays), names ids that are repeated and do no harm for now, or says that it
+  found no text to look at: what is written inside an SVG or a canvas is not read.
+- **Which sounds are voices.** The ones with `data-audio-group="voiceover"`. The others say `music` or `sfx`, as the
+  `media-use` skill asks. A sound that says nothing gets a warning next to the voices; when no sound says that it is a
+  voice, the command asks and ends incomplete (exit 2). `--voice <id>` names the voices instead (repeat it, or give a
+  pattern: `--voice 'vo-*'`), and `--voice none` says that there are none.
+- **A drawing that covers text on purpose** carries `data-layout-allow-occlusion`, as in `hyperframes check`.
+- **The report** is `jobs/<job>/work/qa/<project folder>.scene.json` (`intro-film.scene.json` for `<job>/intro/film`).
+
+**After the render**, `wf.py qa --project-dir <dir>` compares the file with the project. It adds four checks to the
+ones of the next section:
+
+| Check | What has to be equal |
+| --- | --- |
+| `same_version` | `index.html` and the files that it names, since this render: `render --engine hyperframes` writes them down |
+| `same_picture` | The picture, cell by cell, every half second (120 times in a film of more than a minute) and on both sides of the biggest changes |
+| `same_duration` | The length |
+| `same_sound` | The sound, every 0.05 s, by bands and in each ear; the volume of the whole file may change |
+
+They find an old version and a render that broke: frozen, black or foreign frames, something that was not drawn, a
+sound missing, cut or late. When the picture is not the same, `<file>_vs_project.jpg`, next to the report of `qa`, shows
+the worst moments: above, the file; below, the project.
+
+Leave `--project-dir` out when the file is not the project as it is: something added after the render (motion blur,
+film grain), other `--variables`, one composition (`-c`) or a part of the film (`--start`, `--end`).
+
 ## QA and the watermark guard
 
-`wf.py qa <video> [--job <job>] [--expect 4k|2k|1080p]` checks 9:16 aspect, size on the ladder
+`wf.py qa <video> [--job <job>] [--expect 4k|2k|1080p] [--project-dir <dir>]` checks 9:16 aspect, size on the ladder
 (≥ 1080x1920), fps, codec (h264/hevc), yuv420p, 48 kHz audio, loudness and duration against the
 brief, and saves a contact sheet with safe-zone guides. It writes `<stem>.qa.json`
 (`jobs/<job>/work/qa/` with `--job`). **Exit codes: 0 pass · 1 any failure · 2 incomplete** (a check
@@ -376,7 +429,9 @@ uv run --with pytest pytest -q
 
 Pure logic (config and its layers/guardrails, project discovery and detection, asset lookup chain,
 naming/versioning, ladder, questions, SFX recipes, fonts, references, fetch policy, render planning,
-delivery command, QA rules, agents sync, identity and ownership) is unit-tested without ffmpeg.
+delivery command, QA rules, checks of a HyperFrames film, agents sync, identity and ownership) is
+unit-tested without ffmpeg. `tests/test_real_ffmpeg.py` compares small files when there is an ffmpeg, and
+`tests/test_real_hyperframes.py` starts a real HyperFrames, only when `HYPERFRAMES_CLI_ENTRY` names its CLI.
 Command tests run against a scratch workspace through `WF_ROOT`, never against the real folders, and
 the parallel-agents tests start real processes at the same time.
 
@@ -404,4 +459,8 @@ the parallel-agents tests start real processes at the same time.
 - A job counts as active until it is closed with `wf.py release <job> --done`; while it is active,
   `wf.py new` asks before creating another one for the same edit.
 - Loudness is normalized by the `content-creator-video-editor` render; other engines must deliver a
-  mixed track at −14 LUFS or QA will flag it.
+  mixed track at −14 LUFS or QA will flag it (`wf.py scene` says it before a HyperFrames render).
+- `wf.py scene` looks at HTML text of 39 px or more (in a frame 1080 px wide). It does not read text drawn inside an
+  SVG or a canvas, nor judge how a voice sounds: that still needs ears.
+- `wf.py qa --project-dir` compares two renders, so it does not see a file a little blurred or compressed. When
+  `wf.py render` did not deliver the file, a change of colour or of something small can go unnoticed too: it says so.

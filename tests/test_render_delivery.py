@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import delivery
+import hyperframes
 import render
+import wf
 import wf_common as wc
+from conftest import touch, write_json
 
 CONFIG = wc.deep_merge(wc.DEFAULT_CONFIG, {})
 
@@ -189,3 +195,52 @@ def test_delivery_cmd_skips_scaling_when_size_matches():
 def test_delivery_preview_uses_preview_quality():
     cmd = delivery.build_delivery_cmd("ffmpeg", "s.mp4", "d.mp4", 540, 960, CONFIG, preview=True)
     assert cmd[cmd.index("-crf") + 1] == "28" and cmd[cmd.index("-preset") + 1] == "veryfast"
+
+
+@pytest.mark.parametrize("engine, page, option, is_film", [
+    ("hyperframes", "index.html", "--quality=delivery", True), ("custom", "index.html", "", False),
+    ("hyperframes", "intro.html", "", False), ("hyperframes", "index.html", "--variables-file=v.json", False)])
+def test_a_hyperframes_film_keeps_its_version_and_is_compared_with_it(two_projects, monkeypatch, capsys,
+                                                                      engine, page, option, is_film):
+    write_json(two_projects / "workflow.config.json", {"render": {"min_free_disk_gb": 0}})
+    for tool in ("find_ffmpeg", "find_ffprobe"):
+        monkeypatch.setattr(wc, tool, lambda: None)
+    monkeypatch.setenv("WF_AGENT_ID", "me")
+    film = touch(two_projects / "my film" / page, b"version 1").parent
+    assert wf.main(["new", "--project", "app1", "--edit", "promo"]) == 0
+    capsys.readouterr()
+    version = {"project": "my film", "digest": hyperframes.digest(film)} if is_film else {}
+    changes_it = f"import sys; open(sys.argv[2], 'w').write('x'); open({page!r}, 'w').write('version 2')"  # while it renders
+    write = shlex.join([sys.executable, "-c", changes_it, "render", "{output}"]) + " " + option
+    assert wf.main(["render", "promo", "--engine", engine, "--project-dir", str(film), "--cmd", write]) == 0
+    (step,) = [line for line in capsys.readouterr().out.splitlines() if line.startswith("Next: ")]
+    args = wf.build_parser().parse_args(shlex.split(step)[3:])
+    assert args.project_dir == (film if is_film else None)
+    assert args.video.suffix == ".mp4" and args.job
+    (job,) = wc.list_job_dirs()
+    (delivered,) = [h for h in json.loads((job / "job.json").read_text())["history"] if h["event"] == "delivered"]
+    assert {key: delivered[key] for key in ("project", "digest") if key in delivered} == version
+
+
+@pytest.mark.parametrize("command, whole", [
+    ("npx hyperframes render . -o {output} --fps {fps}", True),
+    ("node cli.js render\n  -o {output} --quality draft", True),
+    ("sh -c 'npx hyperframes render -o {output}'", True),
+    ("sh -c 'cd film && npx hyperframes render -o {output}'", True),
+    *((f"npx hyperframes render -o {{output}} {option} x", False) for option in
+      ("-c", "--composition", "--variables", "--variables-file", "--batch", "--start", "--end")),
+    ("npx hyperframes render\n  --start 2 -o {output}", False),
+    ("sh -c 'npx hyperframes render -o a.mp4 && ffmpeg -i a.mp4 -vf tmix=5 {output}'", False),
+    ("sh -c 'npx hyperframes render -o {output} && blur {output}'", False),
+    ("python3 my_render.py {output}", False),
+])
+def test_only_a_whole_film_with_nothing_added_is_compared_with_its_project(tmp_path, command, whole):
+    film = touch(tmp_path / "index.html").parent
+    args = SimpleNamespace(engine="hyperframes", project_dir=film, template=command)
+    assert render.film_of(args) == (film if whole else None)
+
+
+def test_a_project_that_cannot_be_read_does_not_stop_its_render(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hyperframes, "digest", lambda film: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    assert render.version_of(tmp_path) == {"project": wc.rel(tmp_path)} and "denied" in capsys.readouterr().err
+    assert render.version_of(None) == {}
