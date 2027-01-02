@@ -11,7 +11,7 @@ education, product/UGC, podcasts — in an ordered, reproducible way.
 
 ```text
 doctor → projects (establish the project) → training (read the lessons) → new job(s) (brief) → ingest + index refs/fonts → analyze references → questions (user answers)
-→ plan (edit.json) → assets (captions, SFX, motion graphics) → preview + user OK → final render on
+→ plan (edit.json) → assets (captions, SFX, motion graphics) → scene (HyperFrames films) → preview + user OK → final render on
 the 4K→2K→1080p ladder → qa → deliver + human review (the user commits)
 ```
 
@@ -174,6 +174,14 @@ Several agents, also of the same provider, work in this one working tree at the 
   and the logged reason (`job.json` history).
 - **Verify every render.** Run `wf.py qa` on each deliverable and look at its contact sheet
   (safe-zone guides). Exit 0 = pass, 1 = fail, 2 = incomplete (say so).
+- **Check a HyperFrames film before and after its render.** When one HyperFrames project is the whole
+  video, say what each sound is (`data-audio-group`: `voiceover`, `music` or `sfx`) and run
+  `wf.py scene <job> --project-dir <dir>` once `hyperframes check` passes and before every preview. It
+  finds in seconds what that check does not see: a drawing over a title, an id that only names the first
+  of several elements, a voice that is mute, cut, doubled or lost under the sound, a mix off the target
+  loudness. Fix the project and run it again; tell the user the moments that its warnings ask to listen
+  to. Then give `qa` the same `--project-dir`: the file must look and sound like the project (leave it
+  out if you add something after the render, such as motion blur).
 - **Reproducibility.** Everything goes through the job: `job.json` history, commands recorded in
   `notes.md`, deterministic seeds for SFX (`--seed`).
 - **Single source of truth.** Sizes, fps, encode settings, loudness and safe zones come from the
@@ -212,6 +220,7 @@ Several agents, also of the same provider, work in this one working tree at the 
 | No footage / fully animated (motion graphics) | `hyperframes` (+ `hyperframes-registry`) or Remotion; render with `--engine hyperframes` / `remotion` |
 | Reference video to imitate or learn from | `wf.py refs --job <job>` + `content-creator-video-viewer`; to rebuild it, `reverse-any-video` |
 | Named visual (glitch, CRT, grain, chart, kinetic type) | `hyperframes-registry` before building anything by hand |
+| A whole film made in HyperFrames is ready to render | `hyperframes check` → `wf.py scene` → preview + user OK → final render → `wf.py qa --project-dir` (Section 5) |
 | Music, SFX, voice-over, colour grade | `media-use` + `wf.py sfx` |
 | Existing Remotion project to move to HyperFrames | `remotion-to-hyperframes` |
 | "An episode in the style of …" | `style-sampling` |
@@ -242,12 +251,13 @@ python3 scripts/wf.py fonts [--project <p>] [--css <file>] [--flat <dir>]
 python3 scripts/wf.py questions <p>/<job> [--list | --json | --add q.json | --answer id=value]
 python3 scripts/wf.py sfx --list | --name whoosh [--project <p>] [--duration 0.6] [--pitch 1.2] [--seed 0] [--variants 3] | --all | --catalog [--project <p>]
 python3 scripts/wf.py fetch <url> [--project <p>] [--to references|in] [--job <p>/<job>] [--confirm-rights]
+python3 scripts/wf.py scene <p>/<job> --project-dir <dir> [--voice <id | 'vo-*'> (repeatable) | --voice none]   # HyperFrames project, before its render
 python3 scripts/wf.py render <p>/<job> --engine ffmpeg-skill [--preview] [--dry-run]
 python3 scripts/wf.py render <p>/<job> --engine remotion --composition <ID> --project-dir <dir>
 python3 scripts/wf.py render <p>/<job> --engine hyperframes|custom --project-dir <dir> \
     --cmd "<render command with {width} {height} {fps} {output} {scale}>"
 python3 scripts/wf.py render <p>/<job> --engine <engine> [--max-rung 2k] [--min-rung 1080p]
-python3 scripts/wf.py qa out/<p>/<edit>/<file>.mp4 --job <p>/<job> [--expect 4k|2k|1080p]
+python3 scripts/wf.py qa out/<p>/<edit>/<file>.mp4 --job <p>/<job> [--expect 4k|2k|1080p] [--project-dir <dir>]
 python3 scripts/wf.py --root <workspace> <command> ...     # another workspace (or WF_ROOT=<dir>)
 python3 scripts/wf.py sync-agents [--check]                # AGENTS.md → CLAUDE.md
 uv run --with pytest pytest -q                             # tests
@@ -255,7 +265,8 @@ uv run --with pytest pytest -q                             # tests
 
 ## 8. Definition of done
 
-- [ ] `wf.py qa` passed (exit 0) on the final deliverable, or every failure/incomplete check is reported.
+- [ ] `wf.py qa` passed (exit 0) on the final deliverable, with `--project-dir` if it is a HyperFrames film,
+      or every failure/incomplete check is reported.
 - [ ] Watermark guard clean: no watermark, logo, "made with" or tool branding.
 - [ ] Delivered rung reported (4K / 2K / 1080p) with the reason for any step-down.
 - [ ] Preview approved by the user before the final render.

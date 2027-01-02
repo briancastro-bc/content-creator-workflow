@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import re
 import shlex
 import shutil
 import subprocess
@@ -42,6 +43,7 @@ from typing import Any, Callable
 import agents
 import delivery
 import fonts as fonts_mod
+import hyperframes
 import identity
 import locks
 import wf_common as wc
@@ -338,10 +340,38 @@ def _set_status(job_path: Path, status: str, event: str | None = None, changes: 
     agents.update_job(job_path, mutate)
 
 
+# Options of `hyperframes render` for a file that is not the whole project as it is.
+PART_OF_A_FILM = {"-c", "--composition", "--variables", "--variables-file", "--batch", "--start", "--end"}
+
+
+def film_of(args: argparse.Namespace) -> Path | None:
+    """The HyperFrames project that this render is, whole and with nothing added: ``qa`` can compare the file with it."""
+    if args.engine != "hyperframes" or not args.project_dir or not (args.project_dir / "index.html").is_file():
+        return None
+    # In a shell script, other commands may add something to the file.
+    writers = [part.split() for part in re.split(r"&&|\|\||[;|]", args.template) if "{output}" in part]
+    if len(writers) != 1 or "render" not in writers[0]:
+        return None
+    options = writers[0][writers[0].index("render") + 1:]
+    return None if PART_OF_A_FILM & {option.split("=")[0] for option in options} else args.project_dir
+
+
+def version_of(film: Path | None) -> dict:
+    """What ``qa`` has to know about the project of this render."""
+    if not film:
+        return {}
+    try:
+        return {"project": wc.rel(film), "digest": hyperframes.digest(film)}
+    except OSError as exc:
+        wc.warn(f"qa will not know if the project changes after this render: {exc}")
+        return {"project": wc.rel(film)}
+
+
 def _render(args: argparse.Namespace, job_path: Path, job: dict, plan: _Plan, targets: list[dict], config: dict,
             sources: list[str]) -> int:
     env = RenderEnv()
     attempts: list[dict] = []
+    film = film_of(args)
 
     def attempt(target: dict) -> dict:
         cmd, output = plan.build(target, write=True)
@@ -353,6 +383,7 @@ def _render(args: argparse.Namespace, job_path: Path, job: dict, plan: _Plan, ta
 
     _set_status(job_path, "rendering", changes={"config_sources": sources, "effective_config": config})
     try:
+        version = version_of(film)  # before it can change
         target, attempts = run_ladder(targets, attempt)
         if target is None:
             reasons = "\n".join(f"  {a['rung']}: {a['reason']}" for a in attempts)
@@ -364,9 +395,10 @@ def _render(args: argparse.Namespace, job_path: Path, job: dict, plan: _Plan, ta
         raise
     _set_status(job_path, "previewed" if args.preview else "rendered", "delivered", rung=target["name"],
                 file=wc.rel(final), verified=attempts[-1]["verified"], seconds=sum(a["seconds"] for a in attempts),
-                engine=args.engine, cmd=attempts[-1]["cmd"], config_sources=sources)
+                engine=args.engine, cmd=attempts[-1]["cmd"], config_sources=sources, **version)
     print(f"Delivered {wc.rel(final)} ({target['width']}x{target['height']}, rung {target['name']})")
-    print(f"Next: python scripts/wf.py qa {wc.rel(final)} --job {wc.job_ref(job_path)}")
+    compare = ["--project-dir", str(film)] if film else []
+    print("Next: python3 scripts/wf.py " + shlex.join(["qa", wc.rel(final), "--job", wc.job_ref(job_path), *compare]))
     return 0
 
 

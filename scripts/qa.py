@@ -1,6 +1,6 @@
 """Quality gate for a deliverable.
 
-    wf.py qa <video> [--job <job>] [--expect 4k|2k|1080p]
+    wf.py qa <video> [--job <job>] [--expect 4k|2k|1080p] [--project-dir <dir>]
 
 Checks 9:16 aspect, size on the ladder (>= 1080x1920), fps, codec (h264/hevc), yuv420p,
 48 kHz audio, loudness (-14 LUFS ± tolerance, true peak <= -1 dBTP) and the duration
@@ -8,6 +8,11 @@ against the brief; saves a contact sheet with safe-zone guides. The watermark gu
 no ML) fails on watermark/logo/editing-tool branding in job.json/edit.json overlays or text
 (unless listed in job.json ``approved_overlays``) and on footage taken from
 video-references/ (unless listed in ``cleared_references``); it warns on editor metadata tags.
+
+``--project-dir``, for a video rendered whole from a HyperFrames project: also checks that the project has not
+changed since that render, and that the file lasts, looks and sounds like it. It finds an old version, and a
+render that broke: frozen, black or foreign frames, something that is not drawn or has another colour, a sound
+missing, cut or late. When the picture is not the same it leaves the worst moments side by side in a JPG.
 
 Writes ``<stem>.qa.json`` (in jobs/<job>/work/qa/ with --job, else beside the video).
 Exit codes: 0 pass, 1 any failure, 2 incomplete (a check could not run, e.g. no ffmpeg),
@@ -21,10 +26,14 @@ import contextlib
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import agents
+import frames
+import hyperframes
+import levels
 import wf_common as wc
 
 FPS_TOLERANCE = 0.01
@@ -37,6 +46,8 @@ OVERLAY_TERMS = ["watermark", "marca de agua", "marca_de_agua", "marca-de-agua",
 TEXT_TERMS = ["watermark", "marca de agua", "made with", "hecho con", "capcut", "inshot", "kinemaster"]
 TEXT_KEYS = {"text", "title", "label", "caption", "subtitle", "cta"}
 WATERMARK_KEYS = ("watermark", "marca_de_agua", "marca de agua", "marcadeagua")
+MAX_GAP = 5  # % that a cell of the picture may differ from the project (see frames.py)
+CANNOT_RUN = (wc.WorkflowError, OSError)  # what could not be checked is a skip: incomplete, and the rest goes on
 METADATA_TOOLS = ["capcut", "tiktok", "inshot", "kinemaster", "made with", "vn video", "splice", "videoleap"]
 
 
@@ -146,6 +157,58 @@ def evaluate_media(info: dict | None, config: dict, expect: str | None = None, l
         checks += check_loudness(loudness, config["loudness"])
     checks.append(check_duration(info.get("duration"), duration_range))
     return checks
+
+
+def check_same_version(delivery: dict, project: str, digest: str) -> dict:
+    """Is this the project that the file was rendered from? ``delivery``: what ``render`` wrote down ({}: nothing)."""
+    if not delivery.get("digest"):
+        return _check("same_version", "warn", "nothing says which version of the project this file is (`render --engine "
+                                              "hyperframes` writes it down): a change of colour or of something small can "
+                                              "go unnoticed")
+    if delivery["digest"] == digest:
+        return _check("same_version", "pass", "index.html and the files that it names have not changed since this render")
+    if delivery["project"] == project:
+        return _check("same_version", "fail", "the project changed after this render: render it again")
+    return _check("same_version", "fail", f"this file was rendered from {delivery['project']}, and {project} is not equal to "
+                                          "it: compare it with that one, or render again")
+
+
+def check_same_picture(gaps: list[frames.Gap], sheet: str | None = None) -> dict:
+    """``sheet``: where the worst moments are drawn."""
+    worst = max(gaps, key=lambda gap: gap.percent)
+    most = f"{worst.percent:.1f} % at {worst.second:.2f} s, around x {worst.x} y {worst.y} of 1080x1920"
+    bad = [f"{gap.second:.2f}" for gap in gaps if gap.percent > MAX_GAP]
+    if not bad:
+        return _check("same_picture", "pass", f"{len(gaps)} moments like the project (the most different, {most})")
+    times = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
+    look = f". Look at {sheet}: above, the file; below, the project" if sheet else ""
+    return _check("same_picture", "fail", f"the picture is not the one of the project at {times} s (the most different, {most}; "
+                                          f"{MAX_GAP} % allowed): render it again, and if it comes back something in the "
+                                          f"project is not drawn the same twice{look}")
+
+
+def check_same_sound(ranges: list[tuple[float, float]]) -> dict:
+    if not ranges:
+        return _check("same_sound", "pass", "the sound of the project, from start to end")
+    where = ", ".join(f"{a:.2f}-{b:.2f}" for a, b in ranges[:6]) + (f" and {len(ranges) - 6} more" if len(ranges) > 6 else "")
+    return _check("same_sound", "fail", f"it does not sound like the project at {where} s: something is missing, late "
+                                        "or added, or the file is another version")
+
+
+def check_same_duration(video: float, project: float, measured: bool = True) -> dict:
+    """``measured``: the length of the project is the one of its mix, and not the one that its page declares."""
+    if abs(video - project) <= 0.1:
+        return _check("same_duration", "pass", f"{video:.2f} s, like the project")
+    return _check("same_duration", "fail" if measured else "warn", f"{video:.2f} s, and the project {project:.2f} s" + (
+        "" if measured else " (what its page declares)"))
+
+
+def print_checks(checks: list[dict]) -> tuple[str, int]:
+    """Print one line per check; the overall status and its exit code."""
+    for c in checks:
+        print(f"[{c['status'].upper():<4}] {c['id']:<20} {c['detail']}")
+    status = overall(checks)
+    return status, {"pass": 0, "fail": 1}.get(status, 2)
 
 
 def overall(checks: list[dict]) -> str:
@@ -280,12 +343,61 @@ def measure_loudness(video: Path) -> dict | None:
     return parse_ebur128(proc.stderr)
 
 
+def compare_picture(video: Path, copy: Path, sheet: Path | None) -> dict:
+    """The video against the pictures of its project. ``copy``: a clone of it; ``sheet``: where to draw the worst moments."""
+    changed = frames.changes(video)
+    chosen = frames.pick(changed)
+    seconds = [changed[i][0] for i in chosen]
+    photos = hyperframes.photos(copy, seconds, copy.parent / "photos")
+    gaps = frames.gaps(video, chosen, seconds, photos)
+    worst = sorted(range(len(gaps)), key=lambda i: -gaps[i].percent)[:frames.SHEET_MOMENTS]
+    if sheet:
+        sheet.unlink(missing_ok=True)  # the one of another run
+        if gaps[worst[0]].percent > MAX_GAP:
+            frames.sheet(video, chosen, worst, photos, sheet)
+    return check_same_picture(gaps, wc.rel(sheet) if sheet else None)
+
+
+def compare_sound(video: Path, copy: Path, info: dict) -> list[dict]:
+    """The length and the sound of the video against the mix of its project."""
+    mix = hyperframes.export_mix(copy, copy.parent / "mix.m4a")
+    length = (wc.probe(mix) or {}).get("duration") if mix else hyperframes.duration(copy)
+    checks = [check_same_duration(info["duration"], length, measured=bool(mix))] if length else []
+    if mix and info.get("has_audio"):
+        return [*checks, check_same_sound(levels.compare(mix, video))]
+    if mix or info.get("has_audio"):
+        which = ("the project", "the file") if mix else ("the file", "the project")
+        checks.append(_check("same_sound", "fail", "{} has sound and {} has none".format(*which)))
+    return checks
+
+
+def compare_with_project(video: Path, project: Path, info: dict, work: Path, sheet: Path | None = None) -> list[dict]:
+    """Does the file look, last and sound like the HyperFrames project? ``work``: a folder for a copy of it."""
+    if not info.get("duration"):
+        why = "the file cannot be read as a video" if info else "probe unavailable (ffprobe/ffmpeg missing)"
+        return [_check(cid, "skip", why) for cid in ("same_picture", "same_duration", "same_sound")]
+    wc.log("comparing the file with the project")
+    checks = []
+    try:
+        with hyperframes.clone(project, work) as copy:
+            for cid, compare in (("same_picture", lambda: [compare_picture(video, copy, sheet)]),
+                                 ("same_sound", lambda: compare_sound(video, copy, info))):
+                try:
+                    checks += compare()
+                except CANNOT_RUN as exc:
+                    checks.append(_check(cid, "skip", str(exc)))
+    except CANNOT_RUN as exc:  # there is no copy to look at
+        checks += [_check(cid, "skip", str(exc)) for cid in ("same_picture", "same_sound")]
+    return checks
+
+
 def add_parser(subparsers: Any) -> argparse.ArgumentParser:
     p = subparsers.add_parser("qa", help="quality gate + watermark guard for a video", description=__doc__,
                               formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("video", type=Path)
     p.add_argument("--job", help="job whose job.json/edit.json are checked by the watermark guard")
     p.add_argument("--expect", help="rung the video must match (4k|2k|1080p)")
+    p.add_argument("--project-dir", type=Path, help="HyperFrames project that the file must look and sound like")
     p.set_defaults(func=run)
     return p
 
@@ -294,6 +406,8 @@ def run(args: argparse.Namespace) -> int:
     video = args.video.resolve()
     if not video.exists():
         raise wc.WorkflowError(f"video not found: {args.video}")
+    if args.project_dir:
+        args.project_dir = hyperframes.project_dir(args.project_dir)
     job_path = wc.resolve_job(args.job) if args.job else None
     with agents.operation(job_path, "qa") if job_path else contextlib.nullcontext({}) as job:
         return _check_video(args, video, job_path, job)
@@ -308,6 +422,14 @@ def _foreign_job(video: Path) -> str | None:
                 h.get("event") == "delivered" and h.get("file") == name for h in job.get("history") or []):
             return f"{wc.job_ref(path)} of agent '{wc.job_owner(job)}'"
     return None
+
+
+def delivery_of(video: Path) -> dict:
+    """What ``render`` wrote down the last time that it delivered a file with this name ({}: no job did)."""
+    name = wc.rel(video)
+    found = [h for path in wc.list_job_dirs() for h in wc.peek_job(path).get("history") or []
+             if h.get("event") == "delivered" and h.get("file") == name]
+    return sorted(found, key=lambda h: h.get("at") or "")[-1] if found else {}
 
 
 def _check_video(args: argparse.Namespace, video: Path, job_path: Path | None, job: dict) -> int:
@@ -325,6 +447,19 @@ def _check_video(args: argparse.Namespace, video: Path, job_path: Path | None, j
     loud = measure_loudness(video) if info and info.get("has_audio") else None
     checks = evaluate_media(info, config, args.expect, loud, preview,
                             (job.get("brief") or {}).get("duration_range"))
+    foreign = None if job_path else _foreign_job(video)
+    report_dir = job_path / "work" / "qa" if job_path else video.parent
+    project, delivery = wc.rel(args.project_dir) if args.project_dir else None, delivery_of(video)
+    if project:
+        try:
+            checks.append(check_same_version(delivery, project, hyperframes.digest(args.project_dir)))
+        except CANNOT_RUN as exc:
+            checks.append(_check("same_version", "skip", f"the project cannot be read: {exc}"))
+        with tempfile.TemporaryDirectory() as tmp:
+            checks += compare_with_project(video, args.project_dir, info or {}, job_path / "work" if job_path else Path(tmp),
+                                           None if foreign else report_dir / f"{video.stem}_vs_project.jpg")
+    elif delivery.get("project"):
+        checks.append(_check("same_version", "warn", f"not compared with its project: add --project-dir {delivery['project']}"))
     for f in watermark_findings(edit, job):
         checks.append(_check("watermark_guard", "fail", f))
     fails, warns = reference_findings(edit, job, edit_path.parent if edit_path else video.parent, ws.root)
@@ -334,18 +469,13 @@ def _check_video(args: argparse.Namespace, video: Path, job_path: Path | None, j
     if not any(c["id"] in ("watermark_guard", "reference_footage") for c in checks):
         checks.append(_check("watermark_guard", "pass", "no watermark/branding rules triggered"
                              + ("" if job_path else " (no --job: only metadata checked)")))
-    for c in checks:
-        print(f"[{c['status'].upper():<4}] {c['id']:<20} {c['detail']}")
-    status = overall(checks)
-    exit_code = {"pass": 0, "fail": 1}.get(status, 2)
-    foreign = None if job_path else _foreign_job(video)
+    status, exit_code = print_checks(checks)
     if foreign:
         print(f"\nQA {status.upper()} (report not written: the deliverable belongs to job {foreign})")
         return exit_code
-    report_dir = job_path / "work" / "qa" if job_path else video.parent
     sheet = wc.make_contact_sheet(video, report_dir / f"{video.stem}_safezone.jpg",
                                   (info or {}).get("duration"), safe_zone=config["safe_zone"]) if info else None
-    report = {"video": wc.rel(video), "checked_at": wc.now_iso(), "status": status, "probe": info,
+    report = {"video": wc.rel(video), "project": project, "checked_at": wc.now_iso(), "status": status, "probe": info,
               "loudness": loud, "contact_sheet": wc.rel(sheet) if sheet else None, "checks": checks,
               "config_sources": sources}
     report_path = report_dir / f"{video.stem}.qa.json"
@@ -354,7 +484,7 @@ def _check_video(args: argparse.Namespace, video: Path, job_path: Path | None, j
     if job_path:
         def checked(current: dict) -> None:
             current["status"] = f"qa_{status}"
-            wc.add_history(current, "qa", video=wc.rel(video), status=status)
+            wc.add_history(current, "qa", video=wc.rel(video), status=status, **({"project": project} if project else {}))
 
         agents.update_job(job_path, checked)
     return exit_code

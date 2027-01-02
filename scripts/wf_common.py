@@ -829,15 +829,16 @@ def _stop_tree(proc: subprocess.Popen) -> None:
 
 
 def run(cmd: list[str], timeout: float | None = None, check: bool = False, cwd: Path | None = None,
-        pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
+        pass_fds: tuple[int, ...] = (), env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Run a command capturing text output. With ``check`` a failure raises WorkflowError.
 
     The command leads its own process group, so a timeout, SIGTERM or Ctrl-C also stops what it
     started (``sh -c``, ``npx``). ``pass_fds``: descriptors it inherits (POSIX; see ``locks.held_fds``).
+    ``env``: variables added to the ones it inherits.
     """
     group = {} if os.name == "nt" else {"start_new_session": True, "pass_fds": pass_fds}
     with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          errors="replace", cwd=cwd, **group) as popen:
+                          errors="replace", cwd=cwd, env={**os.environ, **(env or {})}, **group) as popen:
         try:
             stdout, stderr = popen.communicate(timeout=timeout)
         except BaseException:
@@ -868,7 +869,7 @@ HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 def _empty_info() -> dict:
     return {"duration": None, "width": None, "height": None, "rotation": 0, "fps": None,
             "r_fps": None, "vfr": False, "video_codec": None, "pix_fmt": None, "hdr": False,
-            "color_transfer": None, "has_audio": False, "audio_codec": None,
+            "color_space": None, "color_transfer": None, "has_audio": False, "audio_codec": None,
             "sample_rate": None, "channels": None, "tags": {}}
 
 
@@ -893,7 +894,8 @@ def parse_ffprobe_json(data: dict) -> dict:
             avg, real = parse_rate(st.get("avg_frame_rate")), parse_rate(st.get("r_frame_rate"))
             info.update(width=st.get("width"), height=st.get("height"), fps=avg or real, r_fps=real,
                         vfr=_is_vfr(avg, real), video_codec=st.get("codec_name"),
-                        pix_fmt=st.get("pix_fmt"), color_transfer=st.get("color_transfer"))
+                        pix_fmt=st.get("pix_fmt"), color_space=st.get("color_space"),
+                        color_transfer=st.get("color_transfer"))
             info["rotation"] = _rotation_from_stream(st)
             info["hdr"] = st.get("color_transfer") in HDR_TRANSFERS
             for k, v in (st.get("tags") or {}).items():
